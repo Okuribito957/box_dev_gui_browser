@@ -1,0 +1,15 @@
+# 构建产物
+/dist/
+*.exe
+*.syso
+
+# 技术用户 JSON
+*_config.json
+
+# 临时文件
+*.tmp
+*.swp
+*.bak
+
+# vibe coding
+design.md

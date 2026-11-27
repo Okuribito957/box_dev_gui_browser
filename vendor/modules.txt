@@ -1,0 +1,20 @@
+# github.com/lxn/walk v0.0.0-20210112085537-c389da54e794
+## explicit
+github.com/lxn/walk
+github.com/lxn/walk/declarative
+# github.com/lxn/win v0.0.0-20210218163916-a377121e959e
+## explicit; go 1.12
+github.com/lxn/win
+# github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78
+## explicit; go 1.17
+github.com/youmark/pkcs8
+# golang.org/x/crypto v0.22.0
+## explicit; go 1.18
+golang.org/x/crypto/pbkdf2
+golang.org/x/crypto/scrypt
+# golang.org/x/sys v0.50.0
+## explicit; go 1.26.0
+golang.org/x/sys/windows
+# gopkg.in/Knetic/govaluate.v3 v3.0.0
+## explicit
+gopkg.in/Knetic/govaluate.v3
