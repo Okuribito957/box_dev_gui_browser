@@ -36,7 +36,7 @@ func Unprotect(enc string) (string, error) {
 	in := windows.DataBlob{Size: uint32(len(data)), Data: &data[0]}
 	var out windows.DataBlob
 	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
-		return "", fmt.Errorf("DPAPI 解密失败（可能换了用户或电脑）: %w", err)
+		return "", fmt.Errorf("DPAPI 解密失败（Windows 用户或计算机可能已变更）: %w", err)
 	}
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
 	return string(unsafe.Slice(out.Data, out.Size)), nil

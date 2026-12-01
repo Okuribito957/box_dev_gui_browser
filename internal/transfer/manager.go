@@ -1,7 +1,7 @@
-// Package transfer 实现传输任务队列（设计文档 §6.5）：
-// 独立的工作池、流式写盘、.part 临时文件、SHA-1 校验、取消、重试和节流的进度通知。
-//
-// 当前实现到 M2，只有下载；上传任务在 M3 加入同一个队列。
+// Package transfer 实现传输任务队列（设计文档 §6.5、§6.7）：
+// 独立的工作池、取消、重试和节流的进度通知。下载和上传在同一个队列里排队：
+//   - 下载：流式写盘、.part 临时文件、SHA-1 校验；
+//   - 上传：先算出本地文件的 SHA-1，再流式发送（由服务端核对）。
 package transfer
 
 import (
@@ -41,19 +41,52 @@ type Source interface {
 	Download(ctx context.Context, fileID string, w io.Writer, onProgress func(n int64)) error
 }
 
-// Request 描述一个下载任务。
+// Kind 是任务种类。
+type Kind uint8
+
+const (
+	KindDownload Kind = iota
+	KindUpload
+)
+
+// Target 是上传的目的地，由用例层用 boxapi.Client 适配（新文件或已有文件的新版本）。
+type Target interface {
+	// Upload 上传 r 的前 size 字节。sha1 是这些内容的十六进制 SHA-1，modTime 是本地文件的修改时间。
+	// onProgress 每读出一块调用一次，参数是这一块的字节数；内容被重发时可以是负数（回退进度）。
+	Upload(ctx context.Context, r io.Reader, size int64, sha1 string, modTime time.Time, onProgress func(n int64)) error
+}
+
+// Request 描述一个传输任务。
 type Request struct {
+	Kind Kind
+
+	// 下载
 	Source Source
 	FileID string
-	Name   string // 显示用的名称（Box 上的原名）
-	Size   int64  // 列表里看到的大小，仅用于任务开始前的显示
-	Dest   string // 本地最终路径；下载期间写入 Dest + ".part"
+
+	// 上传
+	Target Target
+	Src    string // 本地文件路径
+
+	Name string // 显示用的名称（Box 上的名称）
+	Size int64  // 任务开始前显示的大小；开始后以实际大小为准
+	// Dest：下载时是本地最终路径（下载期间写入 Dest + ".part"）；
+	// 上传时是显示用的 Box 目标位置。
+	Dest string
+
+	// Context 是任务的上级 context，nil 表示 context.Background()。
+	// 上传任务用它携带写许可（设计文档 §6.6）；它被取消时任务也随之取消。
+	Context context.Context
+	// OnFinish 在任务结束（成功、失败或取消）时调用恰好一次，可能在任意协程。可为 nil。
+	OnFinish func(Task)
 }
 
 // Task 是任务在某一时刻的快照，供界面显示。
 type Task struct {
 	ID      int
+	Kind    Kind
 	Name    string
+	Src     string // 仅上传：本地文件路径
 	Dest    string
 	Size    int64
 	Done    int64
@@ -69,6 +102,8 @@ var (
 	ErrChecksum = errors.New("transfer: sha1 mismatch")
 	// ErrSizeMismatch 表示收到的字节数与文件大小不符（连接被提前断开）。
 	ErrSizeMismatch = errors.New("transfer: size mismatch")
+	// ErrNotRegularFile 表示要上传的路径不是普通文件（是目录、设备等）。
+	ErrNotRegularFile = errors.New("transfer: not a regular file")
 )
 
 // LocalError 包装本地文件系统错误（磁盘满、无权限、路径无效等）。这类错误不会自动重试。
@@ -111,7 +146,7 @@ type task struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	done atomic.Int64 // 本次尝试已写入的字节数
+	done atomic.Int64 // 本次尝试已传输的字节数
 
 	// 以下字段由 Manager.mu 保护
 	state   State
@@ -151,7 +186,8 @@ func (m *Manager) SetConcurrency(n int) {
 	m.mu.Unlock()
 }
 
-// Enqueue 把任务加入队列，返回各任务的 ID。
+// Enqueue 把任务加入队列，返回各任务的 ID。管理器已关闭时返回 nil，任务不会执行，
+// OnFinish 也不会被调用。
 func (m *Manager) Enqueue(reqs ...Request) []int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -161,7 +197,11 @@ func (m *Manager) Enqueue(reqs ...Request) []int {
 	ids := make([]int, 0, len(reqs))
 	for _, r := range reqs {
 		m.nextID++
-		ctx, cancel := context.WithCancel(context.Background())
+		base := r.Context
+		if base == nil {
+			base = context.Background()
+		}
+		ctx, cancel := context.WithCancel(base)
 		t := &task{id: m.nextID, req: r, ctx: ctx, cancel: cancel, size: r.Size}
 		m.tasks = append(m.tasks, t)
 		m.queue = append(m.queue, t)
@@ -206,12 +246,31 @@ func (m *Manager) run(t *task) {
 	t.cancel() // 释放 context
 	m.running--
 	m.pump()
+	snap := m.snapshotLocked(t)
 	m.mu.Unlock()
 
-	if t.state == StateFailed {
-		m.logf("下载失败 id=%s 名称=%q 目标=%q: %v", t.req.FileID, t.req.Name, t.req.Dest, err)
+	if snap.State == StateFailed {
+		m.logf("%s失败 %s 名称=%q 目标=%q: %v", t.kindName(), t.origin(), t.req.Name, t.req.Dest, err)
+	}
+	if t.req.OnFinish != nil {
+		t.req.OnFinish(snap)
 	}
 	m.notify()
+}
+
+func (t *task) kindName() string {
+	if t.req.Kind == KindUpload {
+		return "上传"
+	}
+	return "下载"
+}
+
+// origin 返回日志里标识任务来源的字段：下载是文件 ID，上传是本地路径。
+func (t *task) origin() string {
+	if t.req.Kind == KindUpload {
+		return fmt.Sprintf("本地=%q", t.req.Src)
+	}
+	return "id=" + t.req.FileID
 }
 
 // execute 执行任务，失败时按指数退避自动重试。
@@ -224,7 +283,12 @@ func (m *Manager) execute(t *task) error {
 		m.mu.Unlock()
 		m.notify()
 
-		err := m.attempt(t)
+		var err error
+		if t.req.Kind == KindUpload {
+			err = m.attemptUpload(t)
+		} else {
+			err = m.attempt(t)
+		}
 		if err == nil {
 			return nil
 		}
@@ -235,7 +299,7 @@ func (m *Manager) execute(t *task) error {
 			return err
 		}
 		wait := m.opts.BackoffBase << (attempt - 1)
-		m.logf("下载重试 %d/%d id=%s 名称=%q（%v 后）: %v", attempt, m.opts.MaxRetries, t.req.FileID, t.req.Name, wait, err)
+		m.logf("%s重试 %d/%d %s 名称=%q（%v 后）: %v", t.kindName(), attempt, m.opts.MaxRetries, t.origin(), t.req.Name, wait, err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -314,6 +378,64 @@ func (m *Manager) attempt(t *task) (err error) {
 	return nil
 }
 
+// attemptUpload 完整地上传一次：打开本地文件 → 算 SHA-1 → 流式发送。
+// 每次尝试都重新打开文件并重新取大小，所以重试总是从头开始。
+func (m *Manager) attemptUpload(t *task) error {
+	f, err := os.Open(t.req.Src)
+	if err != nil {
+		return &LocalError{err}
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return &LocalError{err}
+	}
+	if !st.Mode().IsRegular() {
+		return &LocalError{fmt.Errorf("%w: %s", ErrNotRegularFile, t.req.Src)}
+	}
+	size := st.Size()
+	m.mu.Lock()
+	t.size = size
+	m.mu.Unlock()
+
+	// 先算出校验值随请求一起发送，由 Box 核对：内容在传输中损坏时上传被拒绝，不会留下坏文件。
+	// 代价是本地文件要读两遍，相对于网络传输可以忽略。
+	sum, err := hashFile(t.ctx, f)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return &LocalError{err}
+	}
+	return t.req.Target.Upload(t.ctx, f, size, sum, st.ModTime(), func(n int64) {
+		t.done.Add(n)
+		m.notify()
+	})
+}
+
+var hashBufPool = sync.Pool{New: func() any { b := make([]byte, 256<<10); return &b }}
+
+// hashFile 计算文件的 SHA-1（十六进制）。读盘错误返回 *LocalError；ctx 被取消时尽快返回。
+func hashFile(ctx context.Context, r io.Reader) (string, error) {
+	bufp := hashBufPool.Get().(*[]byte)
+	defer hashBufPool.Put(bufp)
+	buf := *bufp
+	h := sha1.New()
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := r.Read(buf)
+		h.Write(buf[:n])
+		if err == io.EOF {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		if err != nil {
+			return "", &LocalError{err}
+		}
+	}
+}
+
 // localWriter 把写盘错误标记为 LocalError，使其不被当作网络错误重试。
 type localWriter struct{ w io.Writer }
 
@@ -325,39 +447,47 @@ func (l *localWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Cancel 取消一个任务。排队中的直接标记为已取消；运行中的会尽快停止并删除 .part。
-func (m *Manager) Cancel(id int) {
+// Cancel 取消一个任务。排队中的直接标记为已取消；运行中的会尽快停止（下载会删除 .part）。
+func (m *Manager) Cancel(ids ...int) {
+	want := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		want[id] = struct{}{}
+	}
+	m.cancelWhere(func(t *task) bool {
+		_, ok := want[t.id]
+		return ok
+	})
+}
+
+// CancelAll 取消全部未结束的任务。
+func (m *Manager) CancelAll() {
+	m.cancelWhere(func(*task) bool { return true })
+}
+
+func (m *Manager) cancelWhere(match func(*task) bool) {
+	var finished []*task // 排队中被直接取消的任务：它们不会再经过 run，这里负责通知
+	var snaps []Task
 	m.mu.Lock()
 	for _, t := range m.tasks {
-		if t.id != id {
+		if !match(t) {
 			continue
 		}
 		switch t.state {
 		case StateQueued:
 			t.state = StateCanceled
 			t.cancel()
+			finished = append(finished, t)
+			snaps = append(snaps, m.snapshotLocked(t))
 		case StateRunning:
 			t.cancel() // 状态由 run 在退出时更新
 		}
-		break
 	}
 	m.mu.Unlock()
-	m.notify()
-}
-
-// CancelAll 取消全部未结束的任务。
-func (m *Manager) CancelAll() {
-	m.mu.Lock()
-	for _, t := range m.tasks {
-		switch t.state {
-		case StateQueued:
-			t.state = StateCanceled
-			t.cancel()
-		case StateRunning:
-			t.cancel()
+	for i, t := range finished {
+		if t.req.OnFinish != nil {
+			t.req.OnFinish(snaps[i])
 		}
 	}
-	m.mu.Unlock()
 	m.notify()
 }
 
@@ -389,6 +519,9 @@ func (m *Manager) Snapshot() []Task {
 		if t.state == StateRunning {
 			if dt := now.Sub(t.sampleAt); dt >= 500*time.Millisecond {
 				inst := float64(done-t.sampleDone) / dt.Seconds()
+				if inst < 0 {
+					inst = 0 // 上传被重发时进度会回退
+				}
 				if t.speed == 0 {
 					t.speed = inst
 				} else {
@@ -397,16 +530,22 @@ func (m *Manager) Snapshot() []Task {
 				t.sampleAt, t.sampleDone = now, done
 			}
 		}
-		if t.state == StateDone {
-			done = t.size
-		}
-		out[i] = Task{
-			ID: t.id, Name: t.req.Name, Dest: t.req.Dest,
-			Size: t.size, Done: done, State: t.state,
-			Attempt: t.attempt, Speed: t.speed, Err: t.err,
-		}
+		out[i] = m.snapshotLocked(t)
 	}
 	return out
+}
+
+// snapshotLocked 返回任务的快照。调用方必须持有 m.mu。
+func (m *Manager) snapshotLocked(t *task) Task {
+	done := t.done.Load()
+	if t.state == StateDone {
+		done = t.size
+	}
+	return Task{
+		ID: t.id, Kind: t.req.Kind, Name: t.req.Name, Src: t.req.Src, Dest: t.req.Dest,
+		Size: t.size, Done: done, State: t.state,
+		Attempt: t.attempt, Speed: t.speed, Err: t.err,
+	}
 }
 
 // Active 返回未结束（排队中 + 运行中）的任务数。
@@ -422,13 +561,26 @@ func (m *Manager) Active() int {
 	return n
 }
 
-// ActiveDests 返回未结束任务占用的目标路径（PathKey 形式），用于避免两个任务写同一个文件。
+// ActiveOf 返回某一种未结束任务的个数。
+func (m *Manager) ActiveOf(kind Kind) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, t := range m.tasks {
+		if t.req.Kind == kind && !t.state.Finished() {
+			n++
+		}
+	}
+	return n
+}
+
+// ActiveDests 返回未结束的下载任务占用的本地路径（PathKey 形式），用于避免两个任务写同一个文件。
 func (m *Manager) ActiveDests() map[string]struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make(map[string]struct{})
 	for _, t := range m.tasks {
-		if !t.state.Finished() {
+		if t.req.Kind == KindDownload && !t.state.Finished() {
 			out[PathKey(t.req.Dest)] = struct{}{}
 		}
 	}

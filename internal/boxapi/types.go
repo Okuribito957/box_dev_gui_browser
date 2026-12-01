@@ -1,6 +1,7 @@
 // Package boxapi 用标准库 net/http 直接调用 Box REST API（设计文档 §2.2、§7）。
 //
-// 当前实现到 M2，只包含只读接口；上传、删除属于 M3。
+// 只读接口在 read.go，写接口（上传预检、上传、删除）在 write.go。
+// 写请求还要过网络层的白名单：context 里没有有效写许可就发不出去（设计文档 §6.6）。
 package boxapi
 
 import (

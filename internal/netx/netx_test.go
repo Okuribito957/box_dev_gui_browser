@@ -49,7 +49,7 @@ func TestGuardRules(t *testing.T) {
 		{"POST", "https://api.box.com/oauth2/token", true},
 		{"GET", "https://api.box.com:443/2.0/users/me", true},
 
-		// 写请求：M2 为只读版本，一律拒绝
+		// 写请求：没有写许可时一律拒绝（带许可的情况见 TestGuardWritePermit）
 		{"POST", "https://upload.box.com/api/2.0/files/content", false},
 		{"POST", "https://upload.box.com/api/2.0/files/123/content", false},
 		{"DELETE", "https://api.box.com/2.0/files/123", false},
@@ -101,6 +101,121 @@ func TestGuardRules(t *testing.T) {
 		if Classify(err) != KindBlocked || Retryable(err) {
 			t.Errorf("%s %s 应分类为 KindBlocked 且不可重试", c.method, c.url)
 		}
+	}
+}
+
+// 写许可规则（设计文档 §6.6）：四种写请求只有携带覆盖它的有效许可才放行。
+func TestGuardWritePermit(t *testing.T) {
+	const (
+		uploadNew     = "https://upload.box.com/api/2.0/files/content"
+		uploadVersion = "https://upload.box.com/api/2.0/files/123/content"
+		deleteFile    = "https://api.box.com/2.0/files/123"
+		deleteFolder  = "https://api.box.com/2.0/folders/456?recursive=true"
+	)
+	upload := func() *WritePermit { return NewWritePermit(OpUpload, FileTarget("123")) }
+	del := func() *WritePermit { return NewWritePermit(OpDelete, FileTarget("123"), FolderTarget("456")) }
+	revoked := func(p *WritePermit) *WritePermit { p.Revoke(); return p }
+
+	cases := []struct {
+		name        string
+		permit      *WritePermit
+		method, url string
+		allow       bool
+	}{
+		{"上传许可：新文件", upload(), "POST", uploadNew, true},
+		{"上传许可：确认过的文件的新版本", upload(), "POST", uploadVersion, true},
+		{"上传许可：没确认过的文件的新版本", upload(), "POST", "https://upload.box.com/api/2.0/files/999/content", false},
+		{"上传许可不能用来删除", upload(), "DELETE", deleteFile, false},
+		{"不带对象的上传许可只能上传新文件", NewWritePermit(OpUpload), "POST", uploadVersion, false},
+
+		{"删除许可：确认过的文件", del(), "DELETE", deleteFile, true},
+		{"删除许可：确认过的文件夹", del(), "DELETE", deleteFolder, true},
+		{"删除许可：没确认过的文件", del(), "DELETE", "https://api.box.com/2.0/files/124", false},
+		{"删除许可：没确认过的文件夹", del(), "DELETE", "https://api.box.com/2.0/folders/457", false},
+		{"删除许可：文件 ID 不能当文件夹 ID 用", del(), "DELETE", "https://api.box.com/2.0/folders/123", false},
+		{"删除许可不能用来上传", del(), "POST", uploadNew, false},
+
+		{"已失效的上传许可", revoked(upload()), "POST", uploadNew, false},
+		{"已失效的删除许可", revoked(del()), "DELETE", deleteFile, false},
+
+		// 有许可也发不出白名单之外的请求
+		{"根文件夹永远不能删", NewWritePermit(OpDelete, FolderTarget("0")), "DELETE", "https://api.box.com/2.0/folders/0?recursive=true", false},
+		{"回收站（永久删除）", del(), "DELETE", "https://api.box.com/2.0/files/123/trash", false},
+		{"清空回收站", del(), "DELETE", "https://api.box.com/2.0/folders/trash/items", false},
+		{"Web 链接", del(), "DELETE", "https://api.box.com/2.0/web_links/123", false},
+		{"删除请求发到上传域名", del(), "DELETE", "https://upload.box.com/2.0/files/123", false},
+		{"上传请求发到 API 域名", upload(), "POST", "https://api.box.com/api/2.0/files/content", false},
+		{"新建文件夹", NewWritePermit(OpUpload | OpDelete), "POST", "https://api.box.com/2.0/folders", false},
+		{"改名/移动", NewWritePermit(OpUpload|OpDelete, FileTarget("123")), "PUT", "https://api.box.com/2.0/files/123", false},
+		{"分块上传会话", upload(), "POST", "https://upload.box.com/api/2.0/files/upload_sessions", false},
+		{"路径里夹带别的段", del(), "DELETE", "https://api.box.com/2.0/files/123/versions/1", false},
+		{"非 Box 域名", NewWritePermit(OpUpload), "POST", "https://upload.box.com.evil.example/api/2.0/files/content", false},
+		{"非 HTTPS", NewWritePermit(OpUpload), "POST", "http://upload.box.com/api/2.0/files/content", false},
+	}
+	for _, c := range cases {
+		inner := &recordingRT{}
+		g := &Guard{Next: inner}
+		req, err := http.NewRequestWithContext(WithWritePermit(context.Background(), c.permit), c.method, c.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := g.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if c.allow {
+			if err != nil || inner.calls != 1 {
+				t.Errorf("%s: %s %s 应放行，实际 err=%v", c.name, c.method, c.url, err)
+			}
+			continue
+		}
+		if Classify(err) != KindBlocked || inner.calls != 0 {
+			t.Errorf("%s: %s %s 应被拒绝且不到达下层，实际 err=%v calls=%d", c.name, c.method, c.url, err, inner.calls)
+		}
+	}
+}
+
+// 许可在请求发出前失效（这一批任务已结束）：之后用同一个 context 再发请求会被拒绝。
+func TestGuardPermitRevokedBetweenRequests(t *testing.T) {
+	permit := NewWritePermit(OpDelete, FileTarget("1"))
+	ctx := WithWritePermit(context.Background(), permit)
+	inner := &recordingRT{}
+	g := &Guard{Next: inner}
+	send := func() error {
+		req, _ := http.NewRequestWithContext(ctx, "DELETE", "https://api.box.com/2.0/files/1", nil)
+		resp, err := g.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	if err := send(); err != nil {
+		t.Fatalf("许可有效时应放行: %v", err)
+	}
+	permit.Revoke()
+	if err := send(); Classify(err) != KindBlocked {
+		t.Fatalf("许可失效后应被拒绝: %v", err)
+	}
+	if inner.calls != 1 {
+		t.Fatalf("只有第一次请求应到达下层，实际 %d 次", inner.calls)
+	}
+	// 只读请求不需要许可
+	req, _ := http.NewRequestWithContext(ctx, "GET", "https://api.box.com/2.0/files/1", nil)
+	if resp, err := g.RoundTrip(req); err != nil {
+		t.Fatalf("只读请求不受许可影响: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+}
+
+func TestWritePermitNilSafe(t *testing.T) {
+	var p *WritePermit
+	if p.Valid() || p.Allows(OpUpload, "") {
+		t.Fatal("nil 许可不应有效")
+	}
+	p.Revoke() // 不应 panic
+	if PermitFrom(context.Background()) != nil {
+		t.Fatal("没有许可的 context 应返回 nil")
 	}
 }
 

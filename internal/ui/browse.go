@@ -45,6 +45,11 @@ func (mw *mainWindow) currentFolderID() string {
 func (mw *mainWindow) onFolderSnapshot(snap app.FolderSnapshot) {
 	mw.folderState = snap
 	mw.fillList(func() { mw.list.setItems(snap.Items) })
+	if !snap.Loading {
+		// 加载已经结束：等待定位的条目到现在还没出现，就不会再出现了（例如刚被删除）。
+		// 不清掉的话，之后每次重建列表都会去找它，反而丢掉当前的选中项
+		mw.pendingSelect = ""
+	}
 	mw.loadMoreBtn.SetVisible(snap.Capped && !snap.Loading)
 	mw.updateItemStatus()
 	if snap.Err != nil {
@@ -377,6 +382,8 @@ func (mw *mainWindow) onListKey(key walk.Key) {
 		mw.goUp()
 	case key == walk.KeyC && walk.ControlDown():
 		mw.copyNames()
+	case key == walk.KeyDelete:
+		mw.deleteSelected() // 开关关闭或在搜索结果里时什么都不做
 	case key == walk.KeyEscape && mw.searching:
 		mw.navigate(mw.curPath, "", false)
 	}

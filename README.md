@@ -1,6 +1,6 @@
 # Box Browser
 
-Box 的 Windows 图形化浏览工具。使用 Box JWT 应用的配置 JSON（技术用户 JSON），以 App User 或服务账号身份浏览、搜索、下载 Box 上的文件。
+Box 的 Windows 图形化浏览工具。使用 Box JWT 应用的配置 JSON（技术用户 JSON），以 App User 或服务账号身份浏览、搜索、下载 Box 上的文件，并在写操作开关的保护下上传和删除。
 
 纯 Go 实现（不使用 CGO），界面基于 [lxn/walk](https://github.com/lxn/walk) 原生 Win32 控件，产物是单个 exe，复制到其他电脑即可运行。
 
@@ -10,11 +10,17 @@ Box 的 Windows 图形化浏览工具。使用 Box JWT 应用的配置 JSON（�
 - 文件详细信息（ID、完整路径、共享链接等），一键复制
 - 搜索（范围、类型、扩展名、是否包含文件内容）
 - 下载（多选、并发、取消、同名冲突处理）
+- 上传（多选；与已有文件同名时生成新版本或跳过）
+- 删除（移入 Box 回收站；删除文件夹或多选时需手动输入确认）
 - 多个连接配置，工具栏下拉切换
 - 网络代理：直连 / 手动设置（可选 Basic 认证）/ 读取环境变量
 - 设置对话框中“测试连接”，分阶段显示连接经过和失败原因
 
-当前为只读版本，上传和删除尚未实现。
+### 写操作保护
+
+程序默认是只读的。上传和删除需要先点工具栏的“开启写操作”进入读写模式，之后每一次上传或删除仍会单独确认；10 分钟没有写操作会自动回到只读模式（时长可在“设置 → 传输”里修改），切换连接或退出程序时也会关闭。
+
+程序内置请求白名单：没有经过用户确认的写请求在发出前就会被拦截，并且只能作用于确认过的那些文件和文件夹。每次上传和删除都记入 `audit.log`。
 
 ## 运行环境
 
@@ -42,14 +48,14 @@ Box 的 Windows 图形化浏览工具。使用 Box JWT 应用的配置 JSON（�
 3. 如需代理，在“网络”页设置。需要放行的域名：`api.box.com`、`upload.box.com`、`*.boxcloud.com`。
 4. 点击“测试连接”确认后保存。
 
-常用快捷键：`F5` 刷新、`Ctrl+F` 搜索、`Enter` 进入文件夹、`Backspace` 上级、`Esc` 退出搜索。
+常用快捷键：`F5` 刷新、`Ctrl+F` 搜索、`Enter` 进入文件夹、`Backspace` 上级、`Esc` 退出搜索、`Delete` 删除（仅读写模式）。
 
 ### 数据位置
 
 | 内容 | 位置 |
 | --- | --- |
 | 设置 | `%APPDATA%\BoxBrowser\settings.json` |
-| 日志 | `%APPDATA%\BoxBrowser\logs\`（也可从菜单“帮助 → 打开日志文件夹”打开） |
+| 日志 | `%APPDATA%\BoxBrowser\logs\`（也可从菜单“帮助 → 打开日志文件夹”打开）：`app.log` 是运行日志，`audit.log` 是上传/删除的审计记录 |
 
 代理密码使用 Windows DPAPI（当前用户）加密保存；私钥和 client secret 只存在于进程内存，不落盘、不写日志。
 
@@ -81,7 +87,7 @@ internal/
   boxauth/         技术用户 JSON 解析、私钥解密、JWT 认证
   boxapi/          Box REST API 调用
   cache/           LRU 缓存
-  transfer/        下载任务队列
+  transfer/        下载和上传的任务队列
   app/             用例层（UI 只调用这一层）
   ui/              walk 界面
 vendor/            第三方依赖

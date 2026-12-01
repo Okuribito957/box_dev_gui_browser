@@ -49,8 +49,9 @@ type settingsDialog struct {
 	testOut   *walk.TextEdit
 
 	// 传输页
-	concEdit *walk.NumberEdit
-	dirEdit  *walk.LineEdit
+	concEdit    *walk.NumberEdit
+	dirEdit     *walk.LineEdit
+	autoOffEdit *walk.NumberEdit
 
 	// 连接检查。“连接”页和“网络”页的两个文本框显示同一份结果。
 	origProxy    netx.ProxyConfig // 打开对话框时实际生效的代理
@@ -67,6 +68,7 @@ type pendingSave struct {
 	proxy       config.Proxy
 	concurrency int
 	downloadDir string
+	autoOffMin  int
 	active      string
 }
 
@@ -215,6 +217,12 @@ func runSettingsDialog(owner walk.Form, a *app.App, current *config.Settings) (*
 
 							Label{Text: ""},
 							Label{Text: strSetDownloadHint, ColumnSpan: 2, TextColor: walk.RGB(96, 96, 96)},
+
+							Label{Text: strSetAutoOff},
+							NumberEdit{AssignTo: &d.autoOffEdit, ColumnSpan: 2, Decimals: 0, MinValue: 0, MaxValue: 600, Value: float64(d.work.Write.AutoOffMinutes), MaxSize: Size{Width: 80}},
+
+							Label{Text: ""},
+							TextLabel{Text: strSetAutoOffHint, ColumnSpan: 2, TextColor: walk.RGB(96, 96, 96)},
 							VSpacer{ColumnSpan: 3},
 						},
 					},
@@ -631,6 +639,7 @@ func (d *settingsDialog) accept() {
 		proxy:       proxy,
 		concurrency: int(d.concEdit.Value()),
 		downloadDir: strings.TrimSpace(d.dirEdit.Text()),
+		autoOffMin:  int(d.autoOffEdit.Value()),
 		active:      activeAfterSave(d.work, d.sel, d.hasSelection() && d.isNew[d.sel]),
 	}
 
@@ -654,6 +663,7 @@ func (d *settingsDialog) finish(save pendingSave) {
 	d.work.Proxy = save.proxy
 	d.work.Transfer.Concurrency = save.concurrency
 	d.work.Transfer.DownloadDir = save.downloadDir
+	d.work.Write.AutoOffMinutes = save.autoOffMin
 	d.work.ActiveProfile = save.active
 	d.work.Normalize()
 	d.dlg.Accept()

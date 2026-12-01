@@ -76,7 +76,7 @@ func TestCheckLogSuccessAndWarnings(t *testing.T) {
 	l.finish(app.CheckResult{User: &boxapi.User{Login: "x@example.com"}, Warnings: 1})
 	text := l.text()
 	got = lines(text)
-	if last := got[len(got)-1]; last != "结论：连接成功，但有 1 项警告（见上）" {
+	if last := got[len(got)-1]; last != "结论：连接成功，1 项警告（见上）" {
 		t.Errorf("带警告的结论行不对: %q", last)
 	}
 	if !strings.Contains(text, "6. 探测 upload.box.com（上传用）: 警告\r\n") ||
@@ -99,10 +99,10 @@ func TestCheckLogFailureAndTimeout(t *testing.T) {
 
 	text := l.text()
 	got := lines(text)
-	if last := got[len(got)-1]; last != "结论：连接失败——30 秒内未能连接到 Box（停在“3. 获取访问令牌”）" {
+	if last := got[len(got)-1]; last != "结论：连接失败——连接 Box 超时（30 秒），中止于“3. 获取访问令牌”" {
 		t.Errorf("超时的结论行不对: %q", last)
 	}
-	if !strings.Contains(text, "3. 获取访问令牌: 失败\r\n    30 秒内未能连接到 Box") {
+	if !strings.Contains(text, "3. 获取访问令牌: 失败\r\n    连接 Box 超时（30 秒）") {
 		t.Errorf("失败的阶段下面应有说明:\n%s", text)
 	}
 	// 被前面的失败连带跳过的阶段只写“跳过”，不写“起始文件夹是根目录”这类原因
@@ -131,7 +131,7 @@ func TestCheckLogStoppedAndNote(t *testing.T) {
 
 func TestExplainConnectTimeout(t *testing.T) {
 	err := &app.ConnectTimeoutError{Stage: app.StageUser, Limit: 30 * time.Second}
-	if got := explainError(err); got != "30 秒内未能连接到 Box（停在“4. 读取用户信息 (GET /users/me)”）" {
+	if got := explainError(err); got != "连接 Box 超时（30 秒），中止于“4. 读取用户信息 (GET /users/me)”" {
 		t.Errorf("超时提示不对: %q", got)
 	}
 }

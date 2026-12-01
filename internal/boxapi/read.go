@@ -180,7 +180,7 @@ func (c *Client) Download(ctx context.Context, fileID string, w io.Writer, onPro
 	authRetried := false
 	notReady := 0
 	for {
-		resp, tok, err := c.send(ctx, http.MethodGet, rawURL)
+		resp, tok, err := c.send(ctx, http.MethodGet, rawURL, nil, nil)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()

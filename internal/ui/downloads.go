@@ -195,6 +195,10 @@ func (mw *mainWindow) openTransferDir() {
 		}
 		return
 	}
+	if t.Kind == transfer.KindUpload {
+		openInExplorer(t.Src, true) // 上传任务：显示本地的源文件
+		return
+	}
 	if t.State == transfer.StateDone {
 		openInExplorer(t.Dest, true)
 		return

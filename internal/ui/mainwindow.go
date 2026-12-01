@@ -18,6 +18,7 @@ import (
 	"boxbrowser/internal/config"
 	"boxbrowser/internal/logx"
 	"boxbrowser/internal/netx"
+	"boxbrowser/internal/transfer"
 )
 
 // 控件名称：用于窗口状态持久化的键，改名会让已保存的列宽等状态失效。
@@ -33,6 +34,7 @@ type Options struct {
 	SettingsErr  error // 读取设置文件时的错误（已退回默认设置），启动后提示用户
 	LogDir       string
 	Log          *logx.Logger
+	Audit        *logx.Logger // 审计日志（上传/删除）；可为 nil
 }
 
 type mainWindow struct {
@@ -51,6 +53,11 @@ type mainWindow struct {
 	refreshBtn   *walk.PushButton
 	upBtn        *walk.PushButton
 	downloadBtn  *walk.PushButton
+	uploadBtn    *walk.PushButton
+	deleteBtn    *walk.PushButton
+	writeBtn     *walk.PushButton // 写操作开关
+	rwBanner     *walk.Composite  // 读写模式下工具栏上的红色警示条
+	rwLabel      *walk.Label
 	crumbs       *walk.LinkLabel
 	loadMoreBtn  *walk.PushButton
 	searchEdit   *walk.LineEdit
@@ -72,6 +79,7 @@ type mainWindow struct {
 
 	actDownload, actDownloadTo, actRefresh, actUp *walk.Action
 	actShowDetail, actShowXfer, actShowID         *walk.Action
+	actUpload, actDelete, actCtxDelete, actWrite  *walk.Action
 
 	// 状态
 	profileNames    []string
@@ -91,6 +99,15 @@ type mainWindow struct {
 	moreScheduled  bool
 	xferShownOnce  bool
 
+	// 写操作（见 writeops.go）
+	dangerIcon   *walk.Icon
+	writeUIReady bool
+	writeShown   bool   // 界面当前显示的开关状态
+	writeText    string // 界面当前显示的模式文字
+	uploadDir    string // 上次选择上传文件的目录
+	dirtyFolders map[string]bool
+	dirtyGen     uint64
+
 	lastErr      error
 	normalBounds walk.Rectangle // 非最大化/最小化状态下的窗口位置
 }
@@ -107,12 +124,15 @@ func Run(opts Options) error {
 		Settings:     opts.Settings,
 		SettingsPath: opts.SettingsPath,
 		Log:          opts.Log,
+		Audit:        opts.Audit,
 		Post: func(f func()) {
 			if mw.MainWindow != nil {
 				mw.Synchronize(f)
 			}
 		},
 		OnTransfersChanged: mw.onTransfersChanged,
+		OnWriteChanged:     mw.onWriteChanged,
+		OnRemoteChanged:    mw.onRemoteChanged,
 	})
 	mw.app = a
 	mw.tree = newFolderTree(mw.shell, a, func(f func()) { mw.Synchronize(f) })
@@ -129,6 +149,7 @@ func Run(opts Options) error {
 	mw.restoreWindowState()
 	mw.refreshProfileCombo()
 	mw.updateProxyStatus()
+	mw.updateWriteUI()
 	mw.setDisconnected(strStatusDisconnected)
 	mw.updateActions()
 
@@ -173,6 +194,10 @@ func (mw *mainWindow) build() error {
 				Action{AssignTo: &mw.actDownload, Text: strMenuDownload, OnTriggered: func() { mw.downloadSelected(false) }},
 				Action{AssignTo: &mw.actDownloadTo, Text: strMenuDownloadTo, OnTriggered: func() { mw.downloadSelected(true) }},
 				Separator{},
+				Action{AssignTo: &mw.actUpload, Text: strMenuUpload, OnTriggered: mw.uploadFiles},
+				Action{AssignTo: &mw.actDelete, Text: strMenuDelete, OnTriggered: mw.deleteSelected},
+				Action{AssignTo: &mw.actWrite, Text: strMenuWriteSwitch, Checkable: true, OnTriggered: mw.toggleWrite},
+				Separator{},
 				Action{Text: strMenuSettings, OnTriggered: mw.openSettings},
 				Separator{},
 				Action{Text: strMenuExit, OnTriggered: func() { mw.Close() }},
@@ -182,7 +207,7 @@ func (mw *mainWindow) build() error {
 				Action{AssignTo: &mw.actUp, Text: strMenuUp, OnTriggered: mw.goUp},
 				Action{Text: strMenuFocusFind, Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyF}, OnTriggered: mw.focusSearch},
 				Separator{},
-				Action{AssignTo: &mw.actShowID, Text: "显示 ID 列(&I)", Checkable: true, Checked: true, OnTriggered: mw.toggleIDColumn},
+				Action{AssignTo: &mw.actShowID, Text: strMenuShowID, Checkable: true, Checked: true, OnTriggered: mw.toggleIDColumn},
 				Action{AssignTo: &mw.actShowDetail, Text: strMenuShowDetail, Checkable: true, Checked: true, OnTriggered: mw.toggleDetailPane},
 				Action{AssignTo: &mw.actShowXfer, Text: strMenuShowXfer, Checkable: true, OnTriggered: mw.toggleXferPane},
 			}},
@@ -197,7 +222,7 @@ func (mw *mainWindow) build() error {
 			{AssignTo: &mw.sbItems, Width: 230},
 			{AssignTo: &mw.sbSpace, Width: 170},
 			{AssignTo: &mw.sbXfer, Width: 130},
-			{AssignTo: &mw.sbMode, Width: 80, Text: strStatusReadOnly, ToolTipText: strStatusReadOnlyTip},
+			{AssignTo: &mw.sbMode, Width: 250, Text: strModeReadOnly, ToolTipText: strModeTipReadOnly},
 			{AssignTo: &mw.sbMsg, Width: 2000, OnClicked: mw.showLastError},
 		},
 		Children: []Widget{
@@ -211,7 +236,20 @@ func (mw *mainWindow) build() error {
 					PushButton{AssignTo: &mw.refreshBtn, Text: strRefresh, ToolTipText: strRefreshTip, OnClicked: mw.refresh},
 					PushButton{AssignTo: &mw.upBtn, Text: strUp, ToolTipText: strUpTip, OnClicked: mw.goUp},
 					PushButton{AssignTo: &mw.downloadBtn, Text: strDownload, ToolTipText: strDownloadTip, OnClicked: func() { mw.downloadSelected(false) }},
+					PushButton{AssignTo: &mw.uploadBtn, Text: strUpload, ToolTipText: strUploadTip, OnClicked: mw.uploadFiles},
+					PushButton{AssignTo: &mw.deleteBtn, Text: strDelete, ToolTipText: strDeleteTip, OnClicked: mw.deleteSelected},
 					HSpacer{},
+					// 读写模式的警示条：只在开关打开时显示
+					Composite{
+						AssignTo:   &mw.rwBanner,
+						Visible:    false,
+						Background: SolidColorBrush{Color: colorDanger},
+						Layout:     HBox{Margins: Margins{Left: 8, Top: 2, Right: 8, Bottom: 2}},
+						Children: []Widget{
+							Label{AssignTo: &mw.rwLabel, Text: strModeRW, TextColor: walk.RGB(255, 255, 255), Background: SolidColorBrush{Color: colorDanger}},
+						},
+					},
+					PushButton{AssignTo: &mw.writeBtn, Text: strWriteOn, ToolTipText: strWriteSwitchTip, OnClicked: mw.toggleWrite},
 					PushButton{Text: strSettings, OnClicked: mw.openSettings},
 				},
 			},
@@ -278,6 +316,7 @@ func (mw *mainWindow) build() error {
 							Separator{},
 							Action{Text: strMenuDownload, OnTriggered: func() { mw.downloadSelected(false) }},
 							Action{Text: strMenuDownloadTo, OnTriggered: func() { mw.downloadSelected(true) }},
+							Action{AssignTo: &mw.actCtxDelete, Text: strDelete, OnTriggered: mw.deleteSelected},
 							Separator{},
 							Action{Text: strCtxCopyName, OnTriggered: mw.copyNames},
 							Action{Text: strCtxCopyID, OnTriggered: mw.copyIDs},
@@ -390,6 +429,10 @@ func (mw *mainWindow) build() error {
 	mw.xfers.RowsReset().Attach(func() { mw.xferView.Invalidate() })
 
 	mw.boldFont, _ = walk.NewFont(mw.Font().Family(), mw.Font().PointSize(), walk.FontBold)
+	if mw.boldFont != nil {
+		mw.rwLabel.SetFont(mw.boldFont)
+	}
+	mw.dangerIcon = newDangerIcon()
 	return nil
 }
 
@@ -439,7 +482,12 @@ func (mw *mainWindow) saveWindowState() {
 }
 
 func (mw *mainWindow) onClosing(canceled *bool, _ walk.CloseReason) {
-	if n := mw.app.Transfers.Active(); n > 0 {
+	// 已确认的上传/删除还没结束：先问是等待还是取消，不会静默中断（设计文档 §6.6）
+	if !mw.confirmLeaveWrites(strActionExit) {
+		*canceled = true
+		return
+	}
+	if n := mw.app.Transfers.ActiveOf(transfer.KindDownload); n > 0 {
 		if walk.MsgBox(mw, strConfirmTitle, fmt.Sprintf(strExitWithTransfers, n),
 			walk.MsgBoxYesNo|walk.MsgBoxIconWarning|walk.MsgBoxDefButton2) != win.IDYES {
 			*canceled = true
@@ -488,6 +536,10 @@ func (mw *mainWindow) onProfileChosen() {
 	}
 	name := mw.profileNames[i]
 	if name == mw.opts.Settings.ActiveProfile && mw.app.Session() != nil {
+		return
+	}
+	if !mw.confirmLeaveWrites(strActionSwitch) {
+		mw.refreshProfileCombo() // 用户选择等待：下拉框回到当前连接
 		return
 	}
 	mw.opts.Settings.ActiveProfile = name
@@ -572,6 +624,7 @@ func (mw *mainWindow) resetBrowser() {
 	mw.pendingSelect = ""
 	mw.folderState = app.FolderSnapshot{}
 	mw.searchState = app.SearchSnapshot{}
+	mw.dirtyFolders = nil
 	mw.tree.reset("", "")
 	mw.fillList(func() { mw.list.setItems(nil) })
 	mw.setSearchText("")
@@ -597,11 +650,20 @@ func (mw *mainWindow) updateProxyStatus() {
 func (mw *mainWindow) updateActions() {
 	connected := mw.app.Session() != nil && len(mw.curPath) > 0
 	canUp := connected && (mw.searching || len(mw.curPath) > 1)
-	hasFile := false
+	hasFile, hasDeletable := false, false
 	if connected {
-		for _, row := range mw.listView.SelectedIndexes() {
-			if it := mw.list.itemAt(row); it != nil && it.Kind == boxapi.KindFile {
+		for _, row := range mw.selectedRows() {
+			it := mw.list.itemAt(row)
+			if it == nil {
+				continue
+			}
+			if it.Kind == boxapi.KindFile {
 				hasFile = true
+			}
+			if it.Kind == boxapi.KindFile || it.Kind == boxapi.KindFolder {
+				hasDeletable = true
+			}
+			if hasFile && hasDeletable {
 				break
 			}
 		}
@@ -615,6 +677,19 @@ func (mw *mainWindow) updateActions() {
 	mw.actDownloadTo.SetEnabled(hasFile)
 	mw.searchEdit.SetEnabled(connected)
 	mw.searchBtn.SetEnabled(connected)
+
+	// 写操作：开关关闭时上传、删除一律置灰（界面层的拦截，设计文档 §6.6）
+	canWrite := mw.canWrite()
+	canDelete := canWrite && hasDeletable
+	writeOn := mw.app.WriteEnabled()
+	mw.uploadBtn.SetEnabled(canWrite)
+	mw.actUpload.SetEnabled(canWrite)
+	mw.deleteBtn.SetEnabled(canDelete)
+	mw.actDelete.SetEnabled(canDelete)
+	mw.actCtxDelete.SetEnabled(canDelete)
+	// 开关本身：已连接才能打开；已经打开时总是可以关
+	mw.writeBtn.SetEnabled(writeOn || mw.app.Session() != nil)
+	mw.actWrite.SetEnabled(writeOn || mw.app.Session() != nil)
 }
 
 // ---- 状态栏消息与错误 ----
@@ -675,6 +750,10 @@ func (mw *mainWindow) showAbout() {
 }
 
 func (mw *mainWindow) openSettings() {
+	// 保存设置可能触发重新连接，所以有写任务时先询问
+	if !mw.confirmLeaveWrites(strActionSettings) {
+		return
+	}
 	result, ok := runSettingsDialog(mw, mw.app, mw.opts.Settings)
 	if !ok {
 		return
@@ -692,6 +771,7 @@ func (mw *mainWindow) openSettings() {
 	if err := mw.app.ApplyNetworkSettings(); err != nil {
 		mw.showError(err)
 	}
+	mw.app.ApplyWriteSettings()
 	mw.updateProxyStatus()
 	mw.refreshProfileCombo()
 
