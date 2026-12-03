@@ -53,9 +53,10 @@ type Transfer struct {
 	DownloadDir string `json:"downloadDir"`
 }
 
-// Write 是写操作保护设置。开关本身的状态不保存（每次启动都是关闭的）。
+// Write 是写操作保护设置。只读版不使用，保留字段是为了与读写版共用同一份设置文件时
+// 不丢失读写版保存的值。
 type Write struct {
-	// AutoOffMinutes 是写操作开关空闲多少分钟后自动关闭；0 表示不自动关闭。
+	// AutoOffMinutes 是（读写版中）写操作开关空闲多少分钟后自动关闭；0 表示不自动关闭。
 	AutoOffMinutes int `json:"autoOffMinutes"`
 }
 

@@ -34,9 +34,6 @@ func run() (code int) {
 	// 日志打不开不影响使用：logx 对 nil 的 Logger 是安全的
 	log, _ := logx.Open(filepath.Join(logDir, "app.log"))
 	defer log.Close()
-	// 审计日志：每次上传/删除一行（设计文档 §9.2）
-	audit, _ := logx.Open(filepath.Join(logDir, "audit.log"))
-	defer audit.Close()
 
 	// 未预期的 panic 记入日志后再提示，避免窗口无声消失
 	defer func() {
@@ -62,7 +59,6 @@ func run() (code int) {
 		SettingsErr:  loadErr,
 		LogDir:       logDir,
 		Log:          log,
-		Audit:        audit,
 	})
 	if err != nil {
 		log.Printf("退出时出错: %v", err)

@@ -264,36 +264,6 @@ func (t *folderTree) ensureLoaded(n *treeNode, done func(ok bool)) {
 	}
 }
 
-// reload 重新加载一个已经加载过的节点的子文件夹（它的内容在服务端变了，缓存已失效）。
-// 加载期间节点保持原样，完成后才替换子项。还没加载过的节点不用处理：展开时自然会取到最新内容。
-func (t *folderTree) reload(id string) {
-	n := t.byID[id]
-	if n == nil || n.state != nodeLoaded || n.stop != nil {
-		return
-	}
-	gen := t.gen
-	var stop func()
-	finished := false
-	stop = t.app.WatchFolder(id, func(snap app.FolderSnapshot) {
-		if gen != t.gen || snap.Loading {
-			return
-		}
-		finished = true
-		if stop != nil {
-			stop()
-		}
-		n.stop = nil
-		if snap.Err == nil && t.byID[id] == n {
-			t.apply(n, snap.Items)
-		}
-	})
-	if !finished {
-		n.stop = stop
-	} else {
-		stop()
-	}
-}
-
 func (t *folderTree) fail(n *treeNode, err error) {
 	n.state = nodeFailed
 	if n.holder != nil {

@@ -382,8 +382,6 @@ func (mw *mainWindow) onListKey(key walk.Key) {
 		mw.goUp()
 	case key == walk.KeyC && walk.ControlDown():
 		mw.copyNames()
-	case key == walk.KeyDelete:
-		mw.deleteSelected() // 开关关闭或在搜索结果里时什么都不做
 	case key == walk.KeyEscape && mw.searching:
 		mw.navigate(mw.curPath, "", false)
 	}

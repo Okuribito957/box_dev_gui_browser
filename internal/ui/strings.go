@@ -149,12 +149,10 @@ const (
 	strColXferPct     = "进度"
 	strColXferSize    = "大小"
 	strColXferSpeed   = "速度"
-	strColXferDest    = "目标位置"
+	strColXferDest    = "保存位置"
 	strStateQueued    = "排队中"
 	strStateRunning   = "下载中"
 	strStateRetrying  = "下载中（第 %d 次尝试）"
-	strStateUploading = "上传中"
-	strStateReupload  = "上传中（第 %d 次尝试）"
 	strStateDone      = "已完成"
 	strStateFailed    = "失败"
 	strStateCanceled  = "已取消"
@@ -190,6 +188,8 @@ const (
 	strStatusSelected        = "，已选 %d 项"
 	strStatusSpace           = "已用 %s / %s"
 	strStatusSpaceNoQuota    = "已用 %s"
+	strStatusReadOnly        = "只读模式"
+	strStatusReadOnlyTip     = "只读版: 仅提供浏览、搜索和下载功能，不支持上传和删除（网络层白名单拦截一切写请求）"
 	strStatusTransfers       = "%d 个传输进行中"
 	strStatusTransfersFailed = "%d 个传输失败"
 	strStatusLookup          = "正在按 ID %s 查找…"
@@ -208,100 +208,10 @@ const (
 	strErrorDetailTitle  = "错误详情"
 	strConfirmTitle      = "确认"
 	strExitWithTransfers = "%d 个下载任务未完成。\n\n退出将取消这些任务并删除未完成的 .part 临时文件。是否退出？"
-
-	// 写操作开关（设计文档 §6.6）
-	strWriteOn           = "开启写操作"
-	strWriteOff          = "关闭写操作"
-	strWriteSwitchTip    = "写操作开关: 开启后允许上传和删除，每次操作均需确认；超过设定时间无写操作时自动关闭"
-	strMenuWriteSwitch   = "允许上传和删除(&W)"
-	strWriteEnableTitle  = "开启写操作"
-	strWriteEnableMsg    = "将切换到读写模式。\n\n当前连接: %s\n\n%s\n\n是否继续？"
-	strWriteEnableAuto   = "无写操作 %d 分钟后自动关闭。"
-	strWriteEnableNoAuto = "自动关闭已禁用（自动关闭时间设置为 0）。切换连接或退出程序时关闭。"
-	strModeReadOnly      = "只读模式"
-	strModeReadOnlyBusy  = "只读模式（%d 个已确认的任务进行中）"
-	strModeRW            = "读写模式"
-	strModeRWCountdown   = "读写模式（%s 后自动关闭）"
-	strModeRWBusy        = "读写模式（%d 个任务进行中，暂停计时）"
-	strModeTipReadOnly   = "只读模式: 上传和删除不可用。通过工具栏中的“开启写操作”切换到读写模式。"
-	strModeTipRW         = "读写模式: 上传和删除可用，每次操作均需确认。"
-	strWriteBusyTitle    = "写任务未完成"
-	strWriteBusyMsg      = "%d 个已确认的上传 / 删除任务未完成。\n\n%s前需选择处理方式:\n\n  • 等待任务完成: 保持当前状态，任务结束后再执行；\n  • 取消任务并继续: 中止未完成的任务（已完成的操作不会撤销）。"
-	strWriteBusyWait     = "等待任务完成"
-	strWriteBusyCancel   = "取消任务并继续"
-	strActionSwitch      = "切换连接"
-	strActionSettings    = "打开设置（保存后可能重新连接）"
-	strActionExit        = "退出程序"
-
-	// 上传（设计文档 §6.7）
-	strUpload          = "上传"
-	strUploadTip       = "将本地文件上传到当前文件夹（需开启写操作）"
-	strMenuUpload      = "上传(&U)…"
-	strUploadPick      = "选择要上传的文件"
-	strUploadFilter    = "所有文件 (*.*)|*.*"
-	strUploadTooMany   = "无法读取所选文件列表。所选文件过多时需分批选择。\n\n%v"
-	strUploadChecking  = "正在检查 %d 个待上传的文件…"
-	strUploadTitle     = "确认上传"
-	strUploadConn      = "连接:"
-	strUploadTarget    = "目标:"
-	strUploadTargetFmt = "%s    (ID %s)"
-	strUploadHint      = "未勾选的文件将跳过。同名文件将作为新版本上传。"
-	strUploadConfirm   = "上传"
-	strUploadCancel    = "取消"
-	strUploadColName   = "名称"
-	strUploadColSize   = "大小"
-	strUploadColNote   = "说明"
-	strUploadNoteNew   = "新文件"
-	strUploadNoteVer   = "! 已存在同名文件 → 上传为新版本"
-	strUploadNoteVerNo = "已存在同名文件 → 跳过"
-	strUploadNoteSkip  = "跳过"
-	strUploadNoteErr   = "无法上传: %s"
-	strUploadSumNone   = "无待上传的文件"
-	strUploadSum       = "将上传 %d 个文件，共 %s"
-	strUploadSumVer    = "其中 %d 个作为新版本"
-	strUploadSumSkip   = "跳过 %d 个"
-	strUploadSumErr    = "%d 个无法上传"
-	strUploadStarted   = "已添加 %d 个上传任务，目标: %s"
-	strUploadNone      = "未添加上传任务"
-
-	// 删除（设计文档 §6.8）
-	strDelete            = "删除"
-	strDeleteTip         = "将所选文件或文件夹移入 Box 回收站 (Delete)（需开启写操作）"
-	strMenuDelete        = "删除(&E)"
-	strDeleteTitle       = "确认删除"
-	strDeleteIntro       = "将删除以下项目:"
-	strDeleteConfirm     = "删除"
-	strDeleteCancel      = "取消"
-	strDeleteType        = "类型"
-	strDeleteName        = "名称"
-	strDeletePath        = "路径"
-	strDeleteID          = "ID"
-	strDeleteSize        = "大小"
-	strDeleteContent     = "内容"
-	strDeleteLocation    = "位置:"
-	strDeleteColInfo     = "大小 / 内容"
-	strDeleteChildren    = "%d 个直接子项，将递归删除其全部内容"
-	strDeleteEmptyFolder = "空文件夹"
-	strDeleteChildrenUnk = "子项数量未知，将递归删除其全部内容"
-	strDeleteTotal       = "共 %d 个项目"
-	strDeleteTotalMixed  = "共 %d 个项目（%d 个文件夹、%d 个文件）；文件夹将连同其全部内容一起删除"
-	strDeleteTypeName    = "输入文件夹名称以确认:"
-	strDeleteTypeCount   = "输入项目数量（%d）以确认:"
-	strDeleteNothing     = "所选项目中无可删除的项目。\n\n仅支持删除文件和文件夹，不支持删除 Web 链接。"
-	strDeleteSkipped     = "已跳过 %d 个不可删除的项目（Web 链接）。"
-	strDeleteChecking    = "正在准备删除 %d 个项目…"
-	strDeleteProgress    = "正在删除 %d / %d …"
-	strDeleteDone        = "已删除 %d 个项目"
-	strDeleteResultTitle = "删除结果"
-	strDeleteResultHead  = "成功 %d 项，失败 %d 项，取消 %d 项。"
-	strDeleteResultFail  = "失败:"
-	strDeleteResultStop  = "已取消（未执行）:"
-	strDeleteResultOK    = "已移入回收站:"
-	strDeletePartial     = "删除完成: 成功 %d 项，失败 %d 项，取消 %d 项（单击查看详情）"
 	strSwitchFailed      = "连接配置“%s”不可用:\n\n%s"
 	strSettingsCorrupt   = "设置文件读取失败，已应用默认设置。\n\n%s\n\n原因: %v\n\n保存设置时将覆盖原文件。"
 	strProxyWarn         = "代理设置错误:\n\n%s\n\n相关配置位于“设置 → 网络”。"
-	strAboutText         = "Box Browser\n\nBox 文件浏览工具。\n\n设置文件: %s\n日志目录: %s\n\n版本: 0.1.1\nGitHub: "
+	strAboutText         = "Box Browser\n\nBox 文件浏览工具（只读版，不含上传和删除功能）。\n\n设置文件: %s\n日志目录: %s\n\n版本: 0.1.1\nGitHub: "
 
 	// 设置对话框
 	strSetTitle          = "设置"
@@ -342,11 +252,9 @@ const (
 	strSetTestNoProfile  = "未选择连接配置。在“连接”页中选择一个连接配置。"
 	strSetTestHeader     = "测试连接“%s”，%s"
 	strSetCheckHeader    = "保存前检查连接“%s”，%s"
-	strSetConcurrency    = "同时传输的任务数:"
+	strSetConcurrency    = "同时下载的任务数:"
 	strSetDownloadDir    = "下载保存目录:"
 	strSetDownloadHint   = "留空时，首次下载时选择目录。"
-	strSetAutoOff        = "写操作开关自动关闭（分钟）:"
-	strSetAutoOffHint    = "开启写操作后，超过此时间无上传或删除操作时自动切换回只读模式；有任务执行时暂停计时。0 表示不自动关闭。"
 	strSetInvalid        = "设置有误"
 	strSetDupName        = "连接名称“%s”重复。"
 	strSetProfileBad     = "连接“%s”: %s"
@@ -401,14 +309,10 @@ func transferStateText(t transfer.Task) string {
 	case transfer.StateQueued:
 		return strStateQueued
 	case transfer.StateRunning:
-		running, retrying := strStateRunning, strStateRetrying
-		if t.Kind == transfer.KindUpload {
-			running, retrying = strStateUploading, strStateReupload
-		}
 		if t.Attempt > 1 {
-			return fmt.Sprintf(retrying, t.Attempt)
+			return fmt.Sprintf(strStateRetrying, t.Attempt)
 		}
-		return running
+		return strStateRunning
 	case transfer.StateDone:
 		return strStateDone
 	case transfer.StateFailed:
@@ -460,12 +364,6 @@ func explainError(err error) string {
 		return fmt.Sprintf("已连接，但无法访问起始文件夹（ID %s）: %s", rootErr.ID, explainError(rootErr.Err))
 	case errors.Is(err, app.ErrDownloadDir):
 		return "下载保存目录不可用"
-	case errors.Is(err, app.ErrWriteDisabled):
-		return "写操作开关已关闭（只读模式）。通过工具栏中的“开启写操作”切换到读写模式"
-	case errors.Is(err, app.ErrNotDeletable):
-		return "所选项目包含不可删除的项目（Web 链接、根文件夹或起始文件夹）"
-	case errors.Is(err, app.ErrDuplicateUploadName):
-		return "所选文件中存在重名文件"
 	case errors.Is(err, config.ErrProfileNameEmpty):
 		return "连接名称不能为空"
 	case errors.Is(err, config.ErrProfileJSONEmpty):
@@ -500,34 +398,15 @@ func explainError(err error) string {
 		return "SHA-1 校验失败: 下载内容与 Box 记录不一致，文件已丢弃"
 	case errors.Is(err, transfer.ErrSizeMismatch):
 		return "下载不完整: 连接提前断开"
-	case errors.Is(err, transfer.ErrNotRegularFile):
-		return "不是普通文件（不支持上传文件夹等）"
 	case errors.As(err, &localErr):
-		return "读写本地文件失败: " + localErr.Err.Error()
+		return "写入本地文件失败: " + localErr.Err.Error()
 	case errors.Is(err, boxapi.ErrNotReady):
 		return "文件内容尚未就绪，稍后重试"
-	case errors.Is(err, boxapi.ErrUploadSource):
-		return "上传重试失败: 无法重新读取本地文件"
 	}
 
 	// Box API
 	var apiErr *boxapi.APIError
 	if errors.As(err, &apiErr) {
-		// 上传相关的几种拒绝原因按 Box 的 code 区分
-		switch apiErr.Code {
-		case "item_name_in_use":
-			return "目标文件夹中已存在同名项目"
-		case "file_size_limit_exceeded":
-			return "文件大小超出账户的单文件上限"
-		case "storage_limit_exceeded":
-			return "Box 存储空间不足"
-		case "item_name_invalid":
-			return "文件名不符合 Box 命名规则"
-		case "item_name_too_long":
-			return "文件名过长"
-		case "bad_digest":
-			return "校验值不一致: 上传内容在传输中损坏，Box 已拒绝"
-		}
 		switch {
 		case apiErr.Status == 401:
 			return "身份验证失败（HTTP 401）"

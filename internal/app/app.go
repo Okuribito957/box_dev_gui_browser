@@ -40,17 +40,10 @@ type Options struct {
 	Settings     *config.Settings
 	SettingsPath string
 	Log          *logx.Logger // 可为 nil
-	Audit        *logx.Logger // 审计日志（每次上传/删除一行）；可为 nil
 	// Post 把函数投递到 UI 线程执行（walk 的 Synchronize）。
 	Post func(func())
 	// OnTransfersChanged 在传输任务有变化时于 UI 线程调用（已节流）。
 	OnTransfersChanged func()
-	// OnWriteChanged 在写操作开关的状态有变化时于 UI 线程调用：开关打开或关闭、
-	// 写任务开始或结束；开关打开期间还会每秒调用一次，供界面刷新自动关闭的倒计时。
-	OnWriteChanged func()
-	// OnRemoteChanged 在某个文件夹的内容因本应用的上传或删除而变化后于 UI 线程调用
-	// （该文件夹的缓存已失效）。短时间内可能对同一文件夹调用多次。
-	OnRemoteChanged func(folderID string)
 }
 
 // Session 是一次已建立的连接。
@@ -75,19 +68,8 @@ type App struct {
 
 	settingsPath string
 	log          *logx.Logger
-	audit        *logx.Logger
 	rawPost      func(func())
 	closed       atomic.Bool
-
-	// 写操作保护（见 write.go）。开关状态不持久化，每次启动都是关闭的。
-	writeOn         bool
-	writeDeadline   time.Time // 空闲到这一刻自动关闭；有写任务时不生效
-	writeBatches    map[*writeBatch]struct{}
-	writeTickStop   chan struct{}
-	writeTickEvery  time.Duration
-	now             func() time.Time // 测试里会替换
-	onWriteChanged  func()
-	onRemoteChanged func(folderID string)
 
 	sess       *Session
 	connGen    uint64
@@ -119,15 +101,8 @@ func New(opts Options) (*App, error) {
 		Settings:     opts.Settings,
 		settingsPath: opts.SettingsPath,
 		log:          opts.Log,
-		audit:        opts.Audit,
 		rawPost:      opts.Post,
 		details:      cache.New[*boxapi.Detail](detailCacheSize, detailCacheTTL),
-
-		writeBatches:    make(map[*writeBatch]struct{}),
-		writeTickEvery:  time.Second,
-		now:             time.Now,
-		onWriteChanged:  opts.OnWriteChanged,
-		onRemoteChanged: opts.OnRemoteChanged,
 
 		connectTimeout: ConnectTimeout,
 		newClient:      newClient,
@@ -239,14 +214,6 @@ func (a *App) ApplyNetworkSettings() error {
 	return nil
 }
 
-// ApplyWriteSettings 让设置里的自动关闭时长立即生效：开关开着且没有任务时，从新的时长重新计时。
-func (a *App) ApplyWriteSettings() {
-	if a.writeOn && len(a.writeBatches) == 0 {
-		a.resetWriteDeadline()
-		a.notifyWrite()
-	}
-}
-
 // ---- 连接 ----
 
 // Connect 用指定的连接配置建立会话：读取 JSON → 取令牌 → GET /users/me → 取起始文件夹信息。
@@ -344,11 +311,8 @@ func (e *RootFolderError) Error() string {
 }
 func (e *RootFolderError) Unwrap() error { return e.Err }
 
-// Disconnect 结束当前会话：取消全部未完成的请求并清空缓存，并关闭写操作开关。
-// 进行中的下载不受影响；已确认的上传/删除任务绑定在发起时的客户端和写许可上，也会继续执行到结束
-// （界面在切换连接前会先询问是等待还是取消，见 CancelWrites）。
+// Disconnect 结束当前会话：取消全部未完成的请求并清空缓存。进行中的下载不受影响。
 func (a *App) Disconnect() {
-	a.setWriteOff(writeOffDisconnect)
 	a.connGen++
 	if a.connCancel != nil {
 		a.connCancel()
@@ -366,9 +330,8 @@ func (a *App) Disconnect() {
 
 // Close 在退出程序时调用：停止投递回调、取消全部请求和传输。
 func (a *App) Close() {
-	a.closed.Store(true) // 先停止回调：窗口此时可能已经销毁
 	a.Disconnect()
-	a.revokeAllWrites()
+	a.closed.Store(true)
 	a.Transfers.Close()
 	a.Net.Close()
 }
