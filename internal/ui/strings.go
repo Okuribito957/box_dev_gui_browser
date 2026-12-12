@@ -358,6 +358,12 @@ func explainError(err error) string {
 	switch {
 	case errors.Is(err, app.ErrNotConnected):
 		return "未连接到 Box"
+	case errors.As(err, new(*app.MarksSaveError)):
+		return fmt.Sprintf(strMarksSaveFailed, marksErrText(err))
+	case errors.Is(err, app.ErrMarksReadOnly):
+		return strMarksReadOnly
+	case errors.Is(err, app.ErrMarksUnavailable):
+		return strMarksUnavailable
 	case errors.As(err, &timeoutErr):
 		return fmt.Sprintf(strErrConnectTimeout, int(timeoutErr.Limit/time.Second), testStageName(timeoutErr.Stage))
 	case errors.As(err, &rootErr):
@@ -476,3 +482,49 @@ func errorDetail(err error) string {
 	fmt.Fprintf(&b, "\r\n原始错误:\r\n%s", err.Error())
 	return b.String()
 }
+
+// ---- 本地标记：备注（二期设计 §4）----
+//
+// 文案遵循二期设计 §6.4 的规范：用名词或“动词 + 对象”，只陈述对象和结果，
+// 不写操作指引，不用第二人称和语气词。
+const (
+	strColNote      = "备注"
+	strMenuEditNote = "编辑备注(&N)…"
+	strCtxEditNote  = "编辑备注…"
+	strMenuShowNote = "显示备注列(&N)"
+
+	strGrpLocal  = "本地标记"
+	strPropNote  = "备注"
+	strPropFavAt = "收藏时间"
+
+	strNoteTitle     = "编辑备注"
+	strNoteType      = "类型"
+	strNoteName      = "名称"
+	strNotePath      = "路径"
+	strNoteID        = "ID"
+	strNoteLabel     = "备注:"
+	strNoteCounter   = "%d / %d"
+	strNoteHint      = "备注保存在本地，不上传到 Box。"
+	strNoteSave      = "保存"
+	strNoteClear     = "清除备注"
+	strNoteCancel    = "取消"
+	strNoteSelected  = "已选择 %d 项（%s）"
+	strNoteMore      = "…"
+	strNoteSame      = "%d 项将设为相同备注。"
+	strNoteOverwrite = "%d 项将设为相同备注，其中 %d 项的现有备注将被覆盖。"
+	strKindNFolder   = "文件夹 %d"
+	strKindNFile     = "文件 %d"
+	strKindNWebLink  = "Web 链接 %d"
+
+	strNoteSaved   = "备注已保存"
+	strNoteCleared = "已清除 %d 项备注"
+
+	strMarksSaveFailed  = "标记保存失败: %s"
+	strMarksExitFailed  = "标记保存失败: %s。未保存的改动将丢失。"
+	strMarksReadOnly    = "标记文件版本高于当前程序，标记为只读"
+	strMarksUnavailable = "标记不可用"
+	strMarksCorruptBak  = "标记文件已损坏，已改名为 %s。已从备份恢复 %d 项。"
+	strMarksCorruptNone = "标记文件已损坏，已改名为 %s。无可用备份，标记为空。"
+	strMarksCorruptKept = "标记文件已损坏，改名失败，标记为只读。\n\n%s\n\n%v"
+	strMarksReadFailed  = "标记文件读取失败，标记为只读。\n\n%s\n\n%v"
+)

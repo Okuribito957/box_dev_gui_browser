@@ -17,6 +17,7 @@ import (
 	"boxbrowser/internal/boxapi"
 	"boxbrowser/internal/config"
 	"boxbrowser/internal/logx"
+	"boxbrowser/internal/marks"
 	"boxbrowser/internal/netx"
 )
 
@@ -30,7 +31,9 @@ const (
 type Options struct {
 	Settings     *config.Settings
 	SettingsPath string
-	SettingsErr  error // 读取设置文件时的错误（已退回默认设置），启动后提示用户
+	SettingsErr  error            // 读取设置文件时的错误（已退回默认设置），启动后提示用户
+	Marks        *marks.Store     // 本地标记（备注、收藏）；可为 nil
+	MarksReport  marks.LoadReport // 读入标记文件时遇到的问题，启动后提示用户
 	LogDir       string
 	Log          *logx.Logger
 }
@@ -93,6 +96,10 @@ type mainWindow struct {
 
 	lastErr      error
 	normalBounds walk.Rectangle // 非最大化/最小化状态下的窗口位置
+
+	// 本地标记（见 marks.go）
+	actEditNote, actCtxEditNote, actShowNote *walk.Action
+	detailCur                                detailState
 }
 
 // Run 创建主窗口并运行消息循环，直到窗口关闭。
@@ -104,9 +111,12 @@ func Run(opts Options) error {
 
 	// App 的回调通过 Synchronize 回到 UI 线程；窗口创建前不会有回调产生
 	a, proxyWarn := app.New(app.Options{
-		Settings:     opts.Settings,
-		SettingsPath: opts.SettingsPath,
-		Log:          opts.Log,
+		Settings:          opts.Settings,
+		SettingsPath:      opts.SettingsPath,
+		Marks:             opts.Marks,
+		OnMarksChanged:    mw.onMarksChanged,
+		OnMarksSaveFailed: mw.onMarksSaveFailed,
+		Log:               opts.Log,
 		Post: func(f func()) {
 			if mw.MainWindow != nil {
 				mw.Synchronize(f)
@@ -119,6 +129,7 @@ func Run(opts Options) error {
 	mw.tree.onSelect = mw.onTreeSelect
 	mw.tree.onLoadError = func(_ *treeNode, err error) { mw.showError(err) }
 	mw.list.onLastRowShown = mw.onLastSearchRowShown
+	mw.list.markOf = a.MarkOf
 
 	if err := mw.build(); err != nil {
 		a.Close()
@@ -142,6 +153,7 @@ func Run(opts Options) error {
 		if opts.SettingsErr != nil {
 			walk.MsgBox(mw, appTitle, fmt.Sprintf(strSettingsCorrupt, opts.SettingsPath, opts.SettingsErr), walk.MsgBoxIconWarning)
 		}
+		mw.showMarksReport()
 		if proxyWarn != nil {
 			walk.MsgBox(mw, appTitle, fmt.Sprintf(strProxyWarn, explainError(proxyWarn)), walk.MsgBoxIconWarning)
 		}
@@ -155,6 +167,7 @@ func Run(opts Options) error {
 	mw.MainWindow.Run()
 
 	err := a.SaveSettingsNow()
+	saveMarksOnExit(a)
 	a.Close()
 	return err
 }
@@ -173,6 +186,8 @@ func (mw *mainWindow) build() error {
 				Action{AssignTo: &mw.actDownload, Text: strMenuDownload, OnTriggered: func() { mw.downloadSelected(false) }},
 				Action{AssignTo: &mw.actDownloadTo, Text: strMenuDownloadTo, OnTriggered: func() { mw.downloadSelected(true) }},
 				Separator{},
+				Action{AssignTo: &mw.actEditNote, Text: strMenuEditNote, Shortcut: Shortcut{Key: walk.KeyF2}, OnTriggered: mw.editNotes},
+				Separator{},
 				Action{Text: strMenuSettings, OnTriggered: mw.openSettings},
 				Separator{},
 				Action{Text: strMenuExit, OnTriggered: func() { mw.Close() }},
@@ -183,6 +198,7 @@ func (mw *mainWindow) build() error {
 				Action{Text: strMenuFocusFind, Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyF}, OnTriggered: mw.focusSearch},
 				Separator{},
 				Action{AssignTo: &mw.actShowID, Text: strMenuShowID, Checkable: true, Checked: true, OnTriggered: mw.toggleIDColumn},
+				Action{AssignTo: &mw.actShowNote, Text: strMenuShowNote, Checkable: true, Checked: true, OnTriggered: mw.toggleNoteColumn},
 				Action{AssignTo: &mw.actShowDetail, Text: strMenuShowDetail, Checkable: true, Checked: true, OnTriggered: mw.toggleDetailPane},
 				Action{AssignTo: &mw.actShowXfer, Text: strMenuShowXfer, Checkable: true, OnTriggered: mw.toggleXferPane},
 			}},
@@ -257,7 +273,7 @@ func (mw *mainWindow) build() error {
 						AssignTo:         &mw.listView,
 						Name:             "list",
 						Model:            mw.list,
-						StretchFactor:    6,
+						StretchFactor:    9, // 二期加了备注列：首次运行时多出的宽度给列表（二期设计 §6.1）
 						MultiSelection:   true,
 						ColumnsOrderable: true,
 						Columns: []TableViewColumn{
@@ -266,6 +282,7 @@ func (mw *mainWindow) build() error {
 							{Name: "size", Title: strColSize, Width: 75, Alignment: AlignFar},
 							{Name: "modified", Title: strColModified, Width: 120},
 							{Name: "id", Title: strColID, Width: 110},
+							{Name: "note", Title: strColNote, Width: 190},
 							{Name: "location", Title: strColLocation, Width: 280, Hidden: true},
 						},
 						OnItemActivated:          mw.activateCurrent,
@@ -278,6 +295,8 @@ func (mw *mainWindow) build() error {
 							Separator{},
 							Action{Text: strMenuDownload, OnTriggered: func() { mw.downloadSelected(false) }},
 							Action{Text: strMenuDownloadTo, OnTriggered: func() { mw.downloadSelected(true) }},
+							Separator{},
+							Action{AssignTo: &mw.actCtxEditNote, Text: strCtxEditNote, OnTriggered: mw.editNotes},
 							Separator{},
 							Action{Text: strCtxCopyName, OnTriggered: mw.copyNames},
 							Action{Text: strCtxCopyID, OnTriggered: mw.copyIDs},
@@ -373,7 +392,7 @@ func (mw *mainWindow) build() error {
 	if hasBounds {
 		decl.Bounds = Rectangle{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height}
 	} else {
-		decl.Size = Size{Width: 1200, Height: 760}
+		decl.Size = Size{Width: 1360, Height: 760}
 	}
 	if err := decl.Create(); err != nil {
 		return err
@@ -416,6 +435,7 @@ func (mw *mainWindow) restoreWindowState() {
 	// 搜索结果专用的列在启动时总是隐藏；“显示 ID 列”的勾选状态跟随恢复后的实际情况
 	mw.listView.Columns().At(colLocation).SetVisible(false)
 	mw.actShowID.SetChecked(mw.listView.Columns().At(colID).Visible())
+	mw.actShowNote.SetChecked(mw.listView.Columns().At(colNote).Visible())
 
 	mw.normalBounds = mw.Bounds()
 	mw.BoundsChanged().Attach(func() {
@@ -595,6 +615,7 @@ func (mw *mainWindow) updateProxyStatus() {
 
 // updateActions 按当前状态启用或禁用按钮和菜单项。
 func (mw *mainWindow) updateActions() {
+	mw.updateMarkActions()
 	connected := mw.app.Session() != nil && len(mw.curPath) > 0
 	canUp := connected && (mw.searching || len(mw.curPath) > 1)
 	hasFile := false

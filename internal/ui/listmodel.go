@@ -7,6 +7,7 @@ import (
 	"github.com/lxn/walk"
 
 	"boxbrowser/internal/boxapi"
+	"boxbrowser/internal/marks"
 )
 
 // 列表的列号。
@@ -16,6 +17,7 @@ const (
 	colSize
 	colModified
 	colID
+	colNote     // 本地备注（二期设计 §4.1）
 	colLocation // 仅搜索结果显示
 )
 
@@ -40,6 +42,9 @@ type listModel struct {
 
 	// onLastRowShown 在搜索模式下最后一行被显示时调用，用于“滚动到底自动加载下一页”。
 	onLastRowShown func()
+
+	// markOf 取条目的本地标记（备注等）；为 nil 时视为没有标记。
+	markOf func(kind boxapi.Kind, id string) (marks.Mark, bool)
 }
 
 func newListModel(shell *shellCache) *listModel {
@@ -113,6 +118,8 @@ func (m *listModel) Value(row, col int) interface{} {
 		return formatUnix(it.ModifiedAt)
 	case colID:
 		return it.ID
+	case colNote:
+		return m.noteOf(it)
 	case colLocation:
 		if h := m.hitAt(row); h != nil {
 			return joinPath(h.Path, "")
@@ -166,12 +173,39 @@ func (m *listModel) rebuild() {
 	}
 	m.view = m.view[:0]
 	for i := 0; i < n; i++ {
-		if m.filter == "" || strings.Contains(strings.ToLower(m.source(i).Name), m.filter) {
+		if m.filter == "" || m.matches(m.source(i)) {
 			m.view = append(m.view, int32(i))
 		}
 	}
 	m.sortView()
 	m.PublishRowsReset()
+}
+
+// matches 判断条目是否符合本地过滤：名称或备注包含过滤文本（二期设计 §4.3）。
+func (m *listModel) matches(it *boxapi.Item) bool {
+	if strings.Contains(strings.ToLower(it.Name), m.filter) {
+		return true
+	}
+	note := m.noteOf(it)
+	return note != "" && strings.Contains(strings.ToLower(note), m.filter)
+}
+
+// noteOf 返回条目的备注；没有时为空串。
+func (m *listModel) noteOf(it *boxapi.Item) string {
+	if m.markOf == nil {
+		return ""
+	}
+	mk, ok := m.markOf(it.Kind, it.ID)
+	if !ok {
+		return ""
+	}
+	return mk.Note
+}
+
+// dependsOnMarks 报告当前的行顺序或去留是否取决于标记：按备注列排序，或有过滤条件。
+// 标记变化时，只有这种情况才需要重建列表，否则重绘即可（保持多选和滚动位置）。
+func (m *listModel) dependsOnMarks() bool {
+	return m.sortCol == colNote || m.filter != ""
 }
 
 // ---- 排序（walk.Sorter）----
@@ -206,6 +240,13 @@ func (m *listModel) sortView() {
 			typeNames[idx] = m.shell.forItem(it.Kind, it.Name).typeName
 		}
 	}
+	var notes []string
+	if m.sortCol == colNote {
+		notes = make([]string, total)
+		for _, idx := range m.view {
+			notes[idx] = strings.ToLower(m.noteOf(m.source(int(idx))))
+		}
+	}
 	locations := make([]string, 0)
 	if m.sortCol == colLocation && m.searchMode {
 		locations = make([]string, total)
@@ -222,6 +263,12 @@ func (m *listModel) sortView() {
 		if fa, fb := a.Kind == boxapi.KindFolder, b.Kind == boxapi.KindFolder; fa != fb {
 			return fa
 		}
+		// 按备注排序时，有备注的排在没有备注的前面，也不受排序方向影响
+		if notes != nil {
+			if ha, hb := notes[ia] != "", notes[ib] != ""; ha != hb {
+				return ha
+			}
+		}
 		c := 0
 		switch m.sortCol {
 		case colType:
@@ -232,6 +279,8 @@ func (m *listModel) sortView() {
 			c = compareInt(a.ModifiedAt, b.ModifiedAt)
 		case colID:
 			c = compareID(a.ID, b.ID)
+		case colNote:
+			c = strings.Compare(notes[ia], notes[ib])
 		case colLocation:
 			if len(locations) > 0 {
 				c = strings.Compare(locations[ia], locations[ib])

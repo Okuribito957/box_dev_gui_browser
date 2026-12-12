@@ -15,6 +15,7 @@ import (
 
 	"boxbrowser/internal/config"
 	"boxbrowser/internal/logx"
+	"boxbrowser/internal/marks"
 	"boxbrowser/internal/ui"
 )
 
@@ -48,6 +49,10 @@ func run() (code int) {
 	settings, loadErr := config.Load(settingsPath)
 	log.Printf("启动，设置文件 %s，连接配置 %d 个", settingsPath, len(settings.Profiles))
 
+	// 本地标记（备注、收藏，二期设计 §3）：单独的 marks.json，读不了或损坏时也照常启动，问题交给界面提示
+	marksStore, marksReport := marks.Open(filepath.Join(dir, "marks.json"))
+	log.Printf("本地标记 %s：%d 项%s", marksStore.Path(), marksStore.Len(), marksLoadNote(marksStore, marksReport))
+
 	// 诊断用：设置环境变量 BOXBROWSER_MEMSTATS=1 后，定期把 Go 运行时的内存统计写入日志
 	if os.Getenv("BOXBROWSER_MEMSTATS") == "1" {
 		go logMemStats(log)
@@ -57,6 +62,8 @@ func run() (code int) {
 		Settings:     settings,
 		SettingsPath: settingsPath,
 		SettingsErr:  loadErr,
+		Marks:        marksStore,
+		MarksReport:  marksReport,
 		LogDir:       logDir,
 		Log:          log,
 	})
@@ -79,6 +86,23 @@ func logMemStats(log *logx.Logger) {
 			float64(m.HeapAlloc)/mb, float64(m.HeapSys)/mb, float64(m.HeapIdle)/mb, float64(m.HeapReleased)/mb,
 			float64(m.StackSys)/mb, float64(m.Sys)/mb, m.NumGC, runtime.NumGoroutine())
 	}
+}
+
+// marksLoadNote 返回读入标记文件时遇到的问题，写进启动日志。
+func marksLoadNote(s *marks.Store, rep marks.LoadReport) string {
+	switch {
+	case rep.ReadErr != nil:
+		return fmt.Sprintf("，读取失败（只读）: %v", rep.ReadErr)
+	case rep.Corrupt != nil && rep.RenamedTo == "":
+		return fmt.Sprintf("，文件损坏且改名失败（只读）: %v / %v", rep.Corrupt, rep.RenameErr)
+	case rep.Corrupt != nil && rep.Restored < 0:
+		return fmt.Sprintf("，文件损坏（%v），已改名为 %s，无可用备份", rep.Corrupt, rep.RenamedTo)
+	case rep.Corrupt != nil:
+		return fmt.Sprintf("，文件损坏（%v），已改名为 %s，从备份恢复 %d 项", rep.Corrupt, rep.RenamedTo, rep.Restored)
+	case s.ReadOnly():
+		return fmt.Sprintf("，文件版本 %d 高于本程序（只读）", s.TooNew())
+	}
+	return ""
 }
 
 func fatal(msg string) {

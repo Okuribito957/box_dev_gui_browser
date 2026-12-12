@@ -20,6 +20,7 @@ import (
 	"boxbrowser/internal/cache"
 	"boxbrowser/internal/config"
 	"boxbrowser/internal/logx"
+	"boxbrowser/internal/marks"
 	"boxbrowser/internal/netx"
 	"boxbrowser/internal/transfer"
 )
@@ -42,6 +43,13 @@ type Options struct {
 	Log          *logx.Logger // 可为 nil
 	// Post 把函数投递到 UI 线程执行（walk 的 Synchronize）。
 	Post func(func())
+	// Marks 是本地标记（备注、收藏）的存储；为 nil 时标记功能不可用（二期设计 §3）。
+	Marks *marks.Store
+	// OnMarksChanged 在内存中的标记有变化时于 UI 线程调用：本程序改了标记、
+	// 保存时合并进了别的进程的改动，或标记转为只读。
+	OnMarksChanged func()
+	// OnMarksSaveFailed 在标记写盘失败时于 UI 线程调用。改动仍在内存里，下次保存时重试。
+	OnMarksSaveFailed func(error)
 	// OnTransfersChanged 在传输任务有变化时于 UI 线程调用（已节流）。
 	OnTransfersChanged func()
 }
@@ -54,6 +62,8 @@ type Session struct {
 	RootID   string             // 起始文件夹 ID
 	RootName string             // 起始文件夹名称；RootID 为 "0" 时为空，由界面显示“所有文件”
 	RootPath []boxapi.PathEntry // 起始文件夹的上级路径（RootID 为 "0" 时为空）
+	// EnterpriseID 取自技术用户 JSON，可能为空。本地标记按它分作用域（二期设计 §3.3）。
+	EnterpriseID string
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -91,6 +101,15 @@ type App struct {
 	detailTimer  *time.Timer
 	details      *cache.Cache[*boxapi.Detail]
 
+	// 本地标记（见 marks.go）
+	marks             *marks.Store
+	markScope         *marks.Scope
+	markScopeSess     *Session // markScope 是按哪个会话选定的
+	marksMu           sync.Mutex
+	marksPending      atomic.Pointer[marks.SaveJob]
+	onMarksChanged    func()
+	onMarksSaveFailed func(error)
+
 	saveMu      sync.Mutex
 	savePending atomic.Pointer[config.Settings]
 }
@@ -107,7 +126,12 @@ func New(opts Options) (*App, error) {
 		connectTimeout: ConnectTimeout,
 		newClient:      newClient,
 		runCheck:       checkWithProxy,
+
+		marks:             opts.Marks,
+		onMarksChanged:    opts.OnMarksChanged,
+		onMarksSaveFailed: opts.OnMarksSaveFailed,
 	}
+	a.backupMarks()
 
 	var warn error
 	proxy, err := ProxyConfigFrom(opts.Settings.Proxy)
@@ -281,6 +305,9 @@ func (a *App) dial(ctx context.Context, hc *http.Client, p config.Profile) (*Ses
 	}
 
 	sess := &Session{Profile: p, Client: client, User: user, RootID: p.RootFolderID}
+	if e, ok := tokens.(interface{ EnterpriseID() string }); ok {
+		sess.EnterpriseID = e.EnterpriseID()
+	}
 	if sess.RootID == "" {
 		sess.RootID = rootFolderID
 	}
