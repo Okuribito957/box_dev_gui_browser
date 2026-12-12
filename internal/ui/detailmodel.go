@@ -7,6 +7,7 @@ import (
 	"github.com/lxn/walk"
 
 	"boxbrowser/internal/boxapi"
+	"boxbrowser/internal/marks"
 )
 
 // detailRow 是详情面板中的一行：分组标题或“属性 / 值”。
@@ -90,9 +91,25 @@ func (b *detailBuilder) addOpt(label, value string) {
 	}
 }
 
+// localMarks 添加“本地标记”分组（二期设计 §4.4）：备注、收藏时间。
+// 内容来自本地，不等详情请求；条目没有任何标记时不添加这个分组。
+func (b *detailBuilder) localMarks(mk *marks.Mark) {
+	if mk == nil || (mk.Note == "" && !mk.Fav) {
+		return
+	}
+	b.group(strGrpLocal)
+	if mk.Note != "" {
+		b.add(strPropNote, mk.Note)
+	}
+	if mk.Fav {
+		b.add(strPropFavAt, formatTime(mk.FavAt))
+	}
+}
+
 // previewRows 用列表里已有的信息立即填充面板；其余字段显示为“…”，等详情请求返回后替换。
 // 这样选中一行时面板立刻有内容，不必等网络。
-func previewRows(it *boxapi.Item, typeName, fullPath string) []detailRow {
+// mk 是条目的本地标记，没有时为 nil。
+func previewRows(it *boxapi.Item, typeName, fullPath string, mk *marks.Mark) []detailRow {
 	var b detailBuilder
 	b.group(strGrpBasic)
 	b.add(strPropName, it.Name)
@@ -101,6 +118,7 @@ func previewRows(it *boxapi.Item, typeName, fullPath string) []detailRow {
 	if it.Kind != boxapi.KindWebLink {
 		b.add(strPropSize, formatSizeFull(it.Size))
 	}
+	b.localMarks(mk)
 	b.group(strGrpLocation)
 	if fullPath != "" {
 		b.add(strPropPath, fullPath)
@@ -115,8 +133,8 @@ func previewRows(it *boxapi.Item, typeName, fullPath string) []detailRow {
 	return b.rows
 }
 
-// detailRows 按设计文档 §6.3 的分组生成详情内容。
-func detailRows(d *boxapi.Detail, typeName string) (rows []detailRow, fullPath string) {
+// detailRows 按设计文档 §6.3 的分组生成详情内容；mk 是条目的本地标记，没有时为 nil。
+func detailRows(d *boxapi.Detail, typeName string, mk *marks.Mark) (rows []detailRow, fullPath string) {
 	fullPath = joinPath(d.Path, d.Name)
 	isFile := d.Kind == boxapi.KindFile
 	var b detailBuilder
@@ -134,6 +152,7 @@ func detailRows(d *boxapi.Detail, typeName string) (rows []detailRow, fullPath s
 		b.add(strPropSize, formatSizeFull(d.Size))
 	}
 	b.add(strPropDesc, orNone(d.Description))
+	b.localMarks(mk)
 
 	b.group(strGrpLocation)
 	b.add(strPropPath, fullPath)

@@ -58,6 +58,10 @@ func (mw *mainWindow) onFolderSnapshot(snap app.FolderSnapshot) {
 	// 一次列表请求同时得到了子文件夹：写回树上，展开节点时不必再请求
 	if !snap.Loading && snap.Err == nil {
 		mw.tree.applyListing(snap.FolderID, snap.Items)
+		// 带标记的条目：名称或所在路径变了就更新快照（二期设计 §3.6）
+		if snap.FolderID == mw.currentFolderID() {
+			mw.app.TouchMarks(joinPath(mw.curPath, ""), snap.Items)
+		}
 	}
 }
 
@@ -510,6 +514,7 @@ func (mw *mainWindow) updateDetail() {
 	}
 	switch {
 	case len(rows) == 0:
+		mw.detailCur = detailState{}
 		mw.setDetailKey("")
 		mw.app.CancelDetail()
 		mw.detail.clear(strDetailEmpty)
@@ -521,6 +526,7 @@ func (mw *mainWindow) updateDetail() {
 				total += it.Size
 			}
 		}
+		mw.detailCur = detailState{}
 		mw.setDetailKey("")
 		mw.app.CancelDetail()
 		mw.detail.clear(fmt.Sprintf(strDetailMulti, len(rows), formatSize(total)))
@@ -541,8 +547,9 @@ func (mw *mainWindow) updateDetail() {
 	fullPath := mw.pathOfRow(rows[0])
 	item := *it
 	// 先用列表里已有的信息填充，面板立刻有内容；详情返回后再替换。
-	// 详情请求带 200 ms 防抖，并按 id + etag 缓存。
-	mw.detail.set(previewRows(&item, typeName, fullPath), item.ID, fullPath)
+	// 详情请求带 200 ms 防抖，并按 id + etag 缓存。本地标记两种情况都立即显示。
+	mw.detailCur = detailState{valid: true, item: item, typeName: typeName, fullPath: fullPath}
+	mw.renderDetail()
 	mw.app.Detail(item.Kind, item.ID, item.ETag, func(d *boxapi.Detail, err error) {
 		if key != mw.detailKey {
 			return
@@ -551,8 +558,8 @@ func (mw *mainWindow) updateDetail() {
 			mw.showError(err)
 			return
 		}
-		rows, path := detailRows(d, typeName)
-		mw.detail.set(rows, d.ID, path)
+		mw.detailCur.full = d
+		mw.renderDetail()
 	})
 }
 

@@ -91,6 +91,10 @@ func NewTokenSource(cfg *Config, sub Subject, hc *http.Client) (*TokenSource, er
 	return &TokenSource{cfg: cfg, sub: sub, hc: hc, tokenURL: DefaultTokenURL, now: time.Now}, nil
 }
 
+// EnterpriseID 返回技术用户 JSON 里的 enterpriseID（可能为空）。
+// 用例层用它给本地标记分作用域（二期设计 §3.3）。
+func (ts *TokenSource) EnterpriseID() string { return ts.cfg.EnterpriseID }
+
 // Token 返回有效的访问令牌，必要时向 Box 请求新令牌。
 func (ts *TokenSource) Token(ctx context.Context) (string, error) {
 	ts.mu.Lock()

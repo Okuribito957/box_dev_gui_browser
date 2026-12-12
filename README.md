@@ -15,6 +15,7 @@ Box 的 Windows 图形化浏览工具。使用 Box JWT 应用的配置 JSON（�
 - 多个连接配置，工具栏下拉切换
 - 网络代理：直连 / 手动设置（可选 Basic 认证）/ 读取环境变量
 - 设置对话框中“测试连接”，分阶段显示连接经过和失败原因
+- 备注：列表的“备注”列，`F2` 编辑，可多选批量设置；搜索框的过滤同时匹配备注。备注只保存在本地，不上传到 Box
 
 ### 写操作保护
 
@@ -48,13 +49,14 @@ Box 的 Windows 图形化浏览工具。使用 Box JWT 应用的配置 JSON（�
 3. 如需代理，在“网络”页设置。需要放行的域名：`api.box.com`、`upload.box.com`、`*.boxcloud.com`。
 4. 点击“测试连接”确认后保存。
 
-常用快捷键：`F5` 刷新、`Ctrl+F` 搜索、`Enter` 进入文件夹、`Backspace` 上级、`Esc` 退出搜索、`Delete` 删除（仅读写模式）。
+常用快捷键：`F5` 刷新、`F2` 编辑备注、`Ctrl+F` 搜索、`Enter` 进入文件夹、`Backspace` 上级、`Esc` 退出搜索、`Delete` 删除（仅读写模式）。
 
 ### 数据位置
 
 | 内容 | 位置 |
 | --- | --- |
 | 设置 | `%APPDATA%\BoxBrowser\settings.json` |
+| 本地标记（备注） | `%APPDATA%\BoxBrowser\marks.json`，按 Box 企业分开保存。每次启动时另存一份 `marks.json.bak`；文件损坏时改名为 `marks.corrupt-<时间>.json` 保留，并从 `.bak` 恢复。换电脑时复制这个文件即可 |
 | 日志 | `%APPDATA%\BoxBrowser\logs\`（也可从菜单“帮助 → 打开日志文件夹”打开）：`app.log` 是运行日志，`audit.log` 是上传/删除的审计记录 |
 
 代理密码使用 Windows DPAPI（当前用户）加密保存；私钥和 client secret 只存在于进程内存，不落盘、不写日志。
@@ -87,6 +89,7 @@ internal/
   boxauth/         技术用户 JSON 解析、私钥解密、JWT 认证
   boxapi/          Box REST API 调用
   cache/           LRU 缓存
+  marks/           本地标记（备注、收藏）的 marks.json 读写
   transfer/        下载和上传的任务队列
   app/             用例层（UI 只调用这一层）
   ui/              walk 界面
