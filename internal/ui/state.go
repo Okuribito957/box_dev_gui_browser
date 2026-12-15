@@ -49,7 +49,10 @@ const (
 
 // migrateListState 整理旧版本保存的列表列状态（walk 的 TableView 状态 JSON，二期设计 §6.3）：
 //
-//  1. 没有“★”列（fav）时，把它插到显示顺序里 name 之后。否则 walk 会把新列追加到最右边。
+//  1. 显示顺序里没有“★”列（fav）、而它应当显示时，把它插到 name 之后。否则 walk 会把它追加到最右边。
+//     “应当显示”指没有它的列状态（第一阶段、S2-M1 保存的），或者列状态是显示的
+//     （S2-M2 迁移之后又被 S2-M1 的程序保存过：旧程序不认识 fav，会把它从显示顺序里去掉，
+//     列状态原样留着）。使用者自己隐藏了这一列时，列状态是不显示的，不改动。
 //  2. 各列状态的排列整理成列的声明顺序。walk 恢复排序列时用的是它在这个数组里的下标，
 //     而不是列号；新列插在中间、或旧版本把新列追加在末尾，都会让排序列错位。
 //
@@ -73,15 +76,17 @@ func migrateListState(raw string) (string, bool) {
 	}
 
 	favName := listColumnNames[colFav]
-	if !slices.ContainsFunc(cols, func(c listColState) bool { return c.Name == favName }) {
+	fi := slices.IndexFunc(cols, func(c listColState) bool { return c.Name == favName })
+	if fi < 0 {
 		fav, _ := json.Marshal(map[string]any{
 			"Name": favName, "Title": "", "Width": favColWidth, "Visible": true, "Frozen": false, "LastSeenDate": "",
 		})
-		cols = append(cols, listColState{Name: favName, raw: fav})
-		if !slices.Contains(order, favName) {
-			at := slices.Index(order, listColumnNames[colName]) + 1 // 没有 name 时为 0：放在最前面
-			order = slices.Insert(order, at, favName)
-		}
+		cols = append(cols, listColState{Name: favName, Visible: true, raw: fav})
+		fi = len(cols) - 1
+	}
+	if cols[fi].Visible && !slices.Contains(order, favName) {
+		at := slices.Index(order, listColumnNames[colName]) + 1 // 没有 name 时为 0：放在最前面
+		order = slices.Insert(order, at, favName)
 	}
 
 	// 按声明顺序排列：认识的列依声明顺序在前；不认识的（已经去掉的旧列）在后，保持原来的相对顺序
@@ -111,10 +116,11 @@ func migrateListState(raw string) (string, bool) {
 	return string(out), true
 }
 
-// listColState 是列表列状态里的一列：只取出名称，其余内容原样保留。
+// listColState 是列表列状态里的一列：只取出名称和是否显示，其余内容原样保留。
 type listColState struct {
-	Name string
-	raw  json.RawMessage
+	Name    string
+	Visible bool
+	raw     json.RawMessage
 }
 
 // accepts 判断某个键是否归本适配器管理：只有主窗口内部的控件。
