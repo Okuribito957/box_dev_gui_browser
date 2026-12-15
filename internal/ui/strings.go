@@ -355,11 +355,14 @@ func explainError(err error) string {
 	// 本应用自身的状态和配置问题
 	var rootErr *app.RootFolderError
 	var timeoutErr *app.ConnectTimeoutError
+	var locErr *locateError
 	switch {
 	case errors.Is(err, app.ErrNotConnected):
 		return "未连接到 Box"
 	case errors.As(err, new(*app.MarksSaveError)):
 		return fmt.Sprintf(strMarksSaveFailed, marksErrText(err))
+	case errors.As(err, &locErr):
+		return locErr.text()
 	case errors.Is(err, app.ErrMarksReadOnly):
 		return strMarksReadOnly
 	case errors.Is(err, app.ErrMarksUnavailable):
@@ -527,4 +530,42 @@ const (
 	strMarksCorruptNone = "标记文件已损坏，已改名为 %s。无可用备份，标记为空。"
 	strMarksCorruptKept = "标记文件已损坏，改名失败，标记为只读。\n\n%s\n\n%v"
 	strMarksReadFailed  = "标记文件读取失败，标记为只读。\n\n%s\n\n%v"
+)
+
+// ---- 本地标记：收藏（二期设计 §5）----
+const (
+	strFavStar       = "★"
+	strColFav        = "★"
+	strMenuFavorites = "收藏夹(&A)"
+	strMenuViewFavs  = "查看收藏夹(&V)…"
+	strMenuFavCur    = "收藏当前文件夹(&C)"
+	strMenuUnfavCur  = "取消收藏当前文件夹(&C)"
+	strMenuFavAdd    = "添加到收藏(&A)"
+	strMenuFavRemove = "取消收藏(&A)"
+	strMenuShowFav   = "显示收藏列(&A)"
+	strFavAdd        = "添加到收藏" // 右键菜单、对话框按钮
+	strFavRemove     = "取消收藏"
+
+	// “查看收藏夹”对话框
+	strFavTitle         = "查看收藏夹 — %s"
+	strFavShow          = "显示:"
+	strFavShowFav       = "收藏"
+	strFavShowNote      = "备注"
+	strFavShowAll       = "全部"
+	strFavFilter        = "过滤:"
+	strFavColState      = "状态" // 其余列头与主窗口列表相同（strColName 等）
+	strFavMissing       = "不存在"
+	strFavSummary       = "显示 %d 项，共 %d 项（收藏 %d，备注 %d）。名称和路径为本地记录，可能与 Box 不一致。"
+	strFavLocate        = "定位"
+	strFavRemoveMarks   = "删除标记"
+	strFavClose         = "关闭"
+	strFavRemoveConfirm = "删除 %d 项标记（其中 %d 项含备注）？"
+
+	// 状态栏
+	strFavAdded       = "已收藏 %d 项"
+	strFavRemoved     = "已取消收藏 %d 项"
+	strMarksRemoved   = "已删除 %d 项标记"
+	strFavLocating    = "定位中: %s"
+	strLocateNotFound = "项目不存在或已删除（ID %s）"
+	strLocateDenied   = "无访问权限（ID %s）"
 )

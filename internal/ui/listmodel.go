@@ -10,9 +10,10 @@ import (
 	"boxbrowser/internal/marks"
 )
 
-// 列表的列号。
+// 列表的列号，与 mainwindow.go 里列的声明顺序一致。
 const (
 	colName = iota
+	colFav  // 收藏（二期设计 §5.2）
 	colType
 	colSize
 	colModified
@@ -20,6 +21,22 @@ const (
 	colNote     // 本地备注（二期设计 §4.1）
 	colLocation // 仅搜索结果显示
 )
+
+// listColumnNames 是各列的内部名称（按列号排列，与 mainwindow.go 的声明一致）。
+// walk 按这些名称保存列宽、顺序和显隐；state.go 的列状态迁移也要用到。
+var listColumnNames = [...]string{
+	colName:     "name",
+	colFav:      "fav",
+	colType:     "type",
+	colSize:     "size",
+	colModified: "modified",
+	colID:       "id",
+	colNote:     "note",
+	colLocation: "location",
+}
+
+// favColWidth 是“★”列的默认宽度。
+const favColWidth = 32
 
 // listModel 是右侧列表的模型：文件夹内容或搜索结果。
 //
@@ -107,6 +124,11 @@ func (m *listModel) Value(row, col int) interface{} {
 	switch col {
 	case colName:
 		return it.Name
+	case colFav:
+		if m.favOf(it) {
+			return strFavStar
+		}
+		return ""
 	case colType:
 		return m.shell.forItem(it.Kind, it.Name).typeName
 	case colSize:
@@ -202,10 +224,19 @@ func (m *listModel) noteOf(it *boxapi.Item) string {
 	return mk.Note
 }
 
-// dependsOnMarks 报告当前的行顺序或去留是否取决于标记：按备注列排序，或有过滤条件。
+// favOf 报告条目是否已收藏。
+func (m *listModel) favOf(it *boxapi.Item) bool {
+	if m.markOf == nil {
+		return false
+	}
+	mk, ok := m.markOf(it.Kind, it.ID)
+	return ok && mk.Fav
+}
+
+// dependsOnMarks 报告当前的行顺序或去留是否取决于标记：按备注列或收藏列排序，或有过滤条件。
 // 标记变化时，只有这种情况才需要重建列表，否则重绘即可（保持多选和滚动位置）。
 func (m *listModel) dependsOnMarks() bool {
-	return m.sortCol == colNote || m.filter != ""
+	return m.sortCol == colNote || m.sortCol == colFav || m.filter != ""
 }
 
 // ---- 排序（walk.Sorter）----
@@ -247,6 +278,13 @@ func (m *listModel) sortView() {
 			notes[idx] = strings.ToLower(m.noteOf(m.source(int(idx))))
 		}
 	}
+	var favs []bool
+	if m.sortCol == colFav {
+		favs = make([]bool, total)
+		for _, idx := range m.view {
+			favs[idx] = m.favOf(m.source(int(idx)))
+		}
+	}
 	locations := make([]string, 0)
 	if m.sortCol == colLocation && m.searchMode {
 		locations = make([]string, total)
@@ -268,6 +306,10 @@ func (m *listModel) sortView() {
 			if ha, hb := notes[ia] != "", notes[ib] != ""; ha != hb {
 				return ha
 			}
+		}
+		// 按收藏排序时，已收藏的排在前面（同样不受排序方向影响），其余按名称
+		if favs != nil && favs[ia] != favs[ib] {
+			return favs[ia]
 		}
 		c := 0
 		switch m.sortCol {

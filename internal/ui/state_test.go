@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"boxbrowser/internal/boxapi"
@@ -125,5 +127,124 @@ func TestFormatHelpers(t *testing.T) {
 	}
 	if got := crumbText("a<b>c"); got != "a＜b＞c" {
 		t.Errorf("路径栏文本应转义尖括号: %q", got)
+	}
+}
+
+func TestListColumnNamesMatchColumnNumbers(t *testing.T) {
+	want := "name,fav,type,size,modified,id,note,location"
+	if got := strings.Join(listColumnNames[:], ","); got != want {
+		t.Fatalf("列名与列号不一致: %s", got)
+	}
+	if listColumnNames[colFav] != "fav" || listColumnNames[colNote] != "note" || listColumnNames[colLocation] != "location" {
+		t.Fatal("列号常量与列名不一致")
+	}
+}
+
+// listState 是测试里读回的列状态。
+type listState struct {
+	SortColumnName     string
+	SortOrder          int
+	ColumnDisplayOrder []string
+	Columns            []struct {
+		Name    string
+		Width   int
+		Visible bool
+	}
+}
+
+func parseListState(t *testing.T, raw string) listState {
+	t.Helper()
+	var st listState
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		t.Fatalf("迁移结果不是合法的 JSON: %v\n%s", err, raw)
+	}
+	return st
+}
+
+func (st listState) colNames() string {
+	var out []string
+	for _, c := range st.Columns {
+		out = append(out, c.Name)
+	}
+	return strings.Join(out, ",")
+}
+
+func TestMigrateListState(t *testing.T) {
+	// S2-M1 保存的状态：note 被 walk 追加在 location 之后，没有 fav
+	const s2m1 = `{"SortColumnName":"type","SortOrder":1,"ColumnDisplayOrder":["name","type","size","modified","id","note"],"Columns":[` +
+		`{"Name":"name","Title":"","Width":323,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"type","Title":"","Width":105,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"size","Title":"","Width":75,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"modified","Title":"","Width":120,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"id","Title":"","Width":110,"Visible":false,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"location","Title":"","Width":280,"Visible":false,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"note","Title":"","Width":190,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"}]}`
+
+	out, ok := migrateListState(s2m1)
+	if !ok {
+		t.Fatal("没有 fav 的状态应被迁移")
+	}
+	st := parseListState(t, out)
+	if got := strings.Join(st.ColumnDisplayOrder, ","); got != "name,fav,type,size,modified,id,note" {
+		t.Errorf("fav 应插在显示顺序的 name 之后: %s", got)
+	}
+	if got := st.colNames(); got != "name,fav,type,size,modified,id,note,location" {
+		t.Errorf("列状态应按声明顺序排列（walk 按这里的下标恢复排序列）: %s", got)
+	}
+	if st.Columns[1].Width != favColWidth || !st.Columns[1].Visible {
+		t.Errorf("新增的 fav 列: %+v", st.Columns[1])
+	}
+	if st.Columns[0].Width != 323 || st.Columns[5].Visible || st.SortColumnName != "type" || st.SortOrder != 1 {
+		t.Errorf("其余内容应原样保留: %+v", st)
+	}
+	// 重复执行不再改动
+	if _, again := migrateListState(out); again {
+		t.Error("迁移过的状态不应再改动")
+	}
+
+	// 第一阶段保存的状态（没有 note、没有 fav）：note 留给 walk 追加到末尾
+	const stage1 = `{"SortColumnName":"name","SortOrder":0,"ColumnDisplayOrder":["name","id","type"],"Columns":[` +
+		`{"Name":"name","Width":200,"Visible":true},{"Name":"type","Width":100,"Visible":true},{"Name":"id","Width":90,"Visible":true},{"Name":"gone","Width":5,"Visible":true}]}`
+	out, ok = migrateListState(stage1)
+	st = parseListState(t, out)
+	if !ok || strings.Join(st.ColumnDisplayOrder, ",") != "name,fav,id,type" {
+		t.Errorf("调整过的显示顺序只插入 fav: %v", st.ColumnDisplayOrder)
+	}
+	if got := st.colNames(); got != "name,fav,type,id,gone" {
+		t.Errorf("不认识的列排在最后: %s", got)
+	}
+
+	// 已经有 fav（用户自己调过位置）：显示顺序不动，只整理列状态的排列
+	const hasFav = `{"ColumnDisplayOrder":["fav","name"],"Columns":[{"Name":"fav","Width":40,"Visible":true},{"Name":"name","Width":1,"Visible":true}]}`
+	out, ok = migrateListState(hasFav)
+	st = parseListState(t, out)
+	if !ok || strings.Join(st.ColumnDisplayOrder, ",") != "fav,name" || st.colNames() != "name,fav" || st.Columns[1].Width != 40 {
+		t.Errorf("已有 fav 时只整理列状态的排列: %s", out)
+	}
+	if _, again := migrateListState(out); again {
+		t.Error("已经整理好的状态不应改动")
+	}
+
+	// 不是预期的格式：交给 walk
+	for _, bad := range []string{"", "x", `{"cols":1}`, `{"ColumnDisplayOrder":[],"Columns":[]}`, `{"ColumnDisplayOrder":[],"Columns":[1]}`} {
+		if _, ok := migrateListState(bad); ok {
+			t.Errorf("无法解析的状态不应改动: %q", bad)
+		}
+	}
+}
+
+func TestNewWidgetStateMigratesListState(t *testing.T) {
+	const old = `{"ColumnDisplayOrder":["name","type"],"Columns":[{"Name":"name","Width":200,"Visible":true},{"Name":"type","Width":100,"Visible":true}]}`
+	ui := &config.UI{State: map[string]string{
+		"main/clientComposite/splitter/list":              old,
+		"main/clientComposite/splitter/detailPane/detail": old, // 别的表格不动
+	}}
+	newWidgetState(ui)
+	st := parseListState(t, ui.State["main/clientComposite/splitter/list"])
+	if strings.Join(st.ColumnDisplayOrder, ",") != "name,fav,type" {
+		t.Errorf("启动时应迁移列表的列状态: %v", st.ColumnDisplayOrder)
+	}
+	if ui.State["main/clientComposite/splitter/detailPane/detail"] != old {
+		t.Error("其他表格的状态不应改动")
 	}
 }

@@ -98,8 +98,10 @@ type mainWindow struct {
 	normalBounds walk.Rectangle // 非最大化/最小化状态下的窗口位置
 
 	// 本地标记（见 marks.go）
-	actEditNote, actCtxEditNote, actShowNote *walk.Action
-	detailCur                                detailState
+	actEditNote, actCtxEditNote, actShowNote              *walk.Action
+	actFav, actCtxFav, actShowFav, actViewFavs, actFavCur *walk.Action
+	detailCur                                             detailState
+	favDlg                                                *favDialog // 打开中的“查看收藏夹”对话框
 }
 
 // Run 创建主窗口并运行消息循环，直到窗口关闭。
@@ -187,6 +189,7 @@ func (mw *mainWindow) build() error {
 				Action{AssignTo: &mw.actDownloadTo, Text: strMenuDownloadTo, OnTriggered: func() { mw.downloadSelected(true) }},
 				Separator{},
 				Action{AssignTo: &mw.actEditNote, Text: strMenuEditNote, Shortcut: Shortcut{Key: walk.KeyF2}, OnTriggered: mw.editNotes},
+				Action{AssignTo: &mw.actFav, Text: strMenuFavAdd, Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyD}, OnTriggered: mw.toggleFavorites},
 				Separator{},
 				Action{Text: strMenuSettings, OnTriggered: mw.openSettings},
 				Separator{},
@@ -199,8 +202,14 @@ func (mw *mainWindow) build() error {
 				Separator{},
 				Action{AssignTo: &mw.actShowID, Text: strMenuShowID, Checkable: true, Checked: true, OnTriggered: mw.toggleIDColumn},
 				Action{AssignTo: &mw.actShowNote, Text: strMenuShowNote, Checkable: true, Checked: true, OnTriggered: mw.toggleNoteColumn},
+				Action{AssignTo: &mw.actShowFav, Text: strMenuShowFav, Checkable: true, Checked: true, OnTriggered: mw.toggleFavColumn},
 				Action{AssignTo: &mw.actShowDetail, Text: strMenuShowDetail, Checkable: true, Checked: true, OnTriggered: mw.toggleDetailPane},
 				Action{AssignTo: &mw.actShowXfer, Text: strMenuShowXfer, Checkable: true, OnTriggered: mw.toggleXferPane},
+			}},
+			// 收藏夹（二期设计 §5.3）：只有两个固定的菜单项，不列出收藏项
+			Menu{Text: strMenuFavorites, Items: []MenuItem{
+				Action{AssignTo: &mw.actViewFavs, Text: strMenuViewFavs, Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyB}, OnTriggered: mw.openFavorites},
+				Action{AssignTo: &mw.actFavCur, Text: strMenuFavCur, OnTriggered: mw.toggleCurrentFolderFav},
 			}},
 			Menu{Text: strMenuHelp, Items: []MenuItem{
 				Action{Text: strMenuOpenLogs, OnTriggered: mw.openLogDir},
@@ -273,16 +282,17 @@ func (mw *mainWindow) build() error {
 						AssignTo:         &mw.listView,
 						Name:             "list",
 						Model:            mw.list,
-						StretchFactor:    9, // 二期加了备注列：首次运行时多出的宽度给列表（二期设计 §6.1）
+						StretchFactor:    9, // 二期加了备注列和收藏列：首次运行时多出的宽度给列表（二期设计 §6.1）
 						MultiSelection:   true,
 						ColumnsOrderable: true,
 						Columns: []TableViewColumn{
 							{Name: "name", Title: strColName, Width: 230},
+							{Name: "fav", Title: strColFav, Width: favColWidth, Alignment: AlignCenter},
 							{Name: "type", Title: strColType, Width: 105},
 							{Name: "size", Title: strColSize, Width: 75, Alignment: AlignFar},
 							{Name: "modified", Title: strColModified, Width: 120},
 							{Name: "id", Title: strColID, Width: 110},
-							{Name: "note", Title: strColNote, Width: 190},
+							{Name: "note", Title: strColNote, Width: 160}, // 二期设计 §6.1：加了“★”列后首次运行时仍放得下
 							{Name: "location", Title: strColLocation, Width: 280, Hidden: true},
 						},
 						OnItemActivated:          mw.activateCurrent,
@@ -297,6 +307,7 @@ func (mw *mainWindow) build() error {
 							Action{Text: strMenuDownloadTo, OnTriggered: func() { mw.downloadSelected(true) }},
 							Separator{},
 							Action{AssignTo: &mw.actCtxEditNote, Text: strCtxEditNote, OnTriggered: mw.editNotes},
+							Action{AssignTo: &mw.actCtxFav, Text: strFavAdd, OnTriggered: mw.toggleFavorites},
 							Separator{},
 							Action{Text: strCtxCopyName, OnTriggered: mw.copyNames},
 							Action{Text: strCtxCopyID, OnTriggered: mw.copyIDs},
@@ -436,6 +447,7 @@ func (mw *mainWindow) restoreWindowState() {
 	mw.listView.Columns().At(colLocation).SetVisible(false)
 	mw.actShowID.SetChecked(mw.listView.Columns().At(colID).Visible())
 	mw.actShowNote.SetChecked(mw.listView.Columns().At(colNote).Visible())
+	mw.actShowFav.SetChecked(mw.listView.Columns().At(colFav).Visible())
 
 	mw.normalBounds = mw.Bounds()
 	mw.BoundsChanged().Attach(func() {
