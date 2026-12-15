@@ -225,6 +225,31 @@ func TestMigrateListState(t *testing.T) {
 		t.Error("已经整理好的状态不应改动")
 	}
 
+	// S2-M2 迁移之后又被 S2-M1 的程序保存过：fav 的列状态还在（显示），但显示顺序里没有了
+	const oldBuildSaved = `{"SortColumnName":"name","SortOrder":0,"ColumnDisplayOrder":["name","type","size","modified","id","note"],"Columns":[` +
+		`{"Name":"name","Title":"","Width":323,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"fav","Title":"","Width":32,"Visible":true,"Frozen":false,"LastSeenDate":""},` +
+		`{"Name":"type","Title":"","Width":105,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"size","Title":"","Width":75,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"modified","Title":"","Width":120,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"id","Title":"","Width":110,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"note","Title":"","Width":190,"Visible":true,"Frozen":false,"LastSeenDate":"2026-12-14"},` +
+		`{"Name":"location","Title":"","Width":280,"Visible":false,"Frozen":false,"LastSeenDate":"2026-12-14"}]}`
+	out, ok = migrateListState(oldBuildSaved)
+	st = parseListState(t, out)
+	if !ok || strings.Join(st.ColumnDisplayOrder, ",") != "name,fav,type,size,modified,id,note" {
+		t.Errorf("旧程序去掉的 fav 应重新插到 name 之后: %v", st.ColumnDisplayOrder)
+	}
+	if st.colNames() != "name,fav,type,size,modified,id,note,location" || len(st.Columns) != 8 {
+		t.Errorf("已有的 fav 列状态不应重复添加: %s", st.colNames())
+	}
+
+	// 使用者自己隐藏了“★”列：显示顺序里没有它，列状态是不显示的，不改动
+	const hidden = `{"ColumnDisplayOrder":["name","type"],"Columns":[{"Name":"name","Width":1,"Visible":true},{"Name":"fav","Width":32,"Visible":false},{"Name":"type","Width":1,"Visible":true}]}`
+	if out, ok := migrateListState(hidden); ok {
+		t.Errorf("隐藏的“★”列不应被重新显示: %s", out)
+	}
+
 	// 不是预期的格式：交给 walk
 	for _, bad := range []string{"", "x", `{"cols":1}`, `{"ColumnDisplayOrder":[],"Columns":[]}`, `{"ColumnDisplayOrder":[],"Columns":[1]}`} {
 		if _, ok := migrateListState(bad); ok {
