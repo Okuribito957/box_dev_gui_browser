@@ -233,6 +233,15 @@ func TestTouchAndMissing(t *testing.T) {
 	if m.Name != "b" || m.Path != "/y" || m.Missing || !m.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Errorf("Touch 只更新快照，不改更新时间: %+v", m)
 	}
+
+	// 编辑备注、收藏不清除“不存在”：它们可能来自“查看收藏夹”对话框，条目此刻未必存在
+	sc.SetMissing(kFile)
+	if !sc.SetNote(kFile, "b", "/y", "改") || !sc.SetFav(kFile, "b", "/y", true) {
+		t.Fatal("备注和收藏的变化应算作变化")
+	}
+	if m, _ := sc.Get(kFile); !m.Missing || m.Note != "改" || !m.Fav {
+		t.Errorf("“不存在”标志应保留到再次见到条目时: %+v", m)
+	}
 }
 
 func TestCorruptFileIsRenamedAndRestoredFromBackup(t *testing.T) {

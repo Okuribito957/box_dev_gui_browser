@@ -473,7 +473,9 @@ func snapshot(m *Mark, name, path string) {
 }
 
 // SetNote 设置备注；note 为空表示清除。note 应已经过 NormalizeNote。
-// 同时更新名称和路径的快照、清除“不存在”标志。返回是否有变化。
+// 同时更新名称和路径的快照。返回是否有变化。
+// 不清除“不存在”标志：编辑可能来自“查看收藏夹”对话框，那里的条目此刻未必存在；
+// 这个标志只在再次见到条目时由 Touch 清除（二期设计 §3.2）。
 func (sc *Scope) SetNote(k Key, name, path, note string) bool {
 	now := sc.s.now().Truncate(time.Second)
 	return sc.update(k, func(m *Mark) {
@@ -482,12 +484,12 @@ func (sc *Scope) SetNote(k Key, name, path, note string) bool {
 		}
 		m.Note = note
 		snapshot(m, name, path)
-		m.Missing = false
 		m.UpdatedAt = now
 	})
 }
 
-// SetFav 收藏或取消收藏。返回是否有变化。
+// SetFav 收藏或取消收藏，同时更新名称和路径的快照。返回是否有变化。
+// 与 SetNote 一样不清除“不存在”标志。
 func (sc *Scope) SetFav(k Key, name, path string, fav bool) bool {
 	now := sc.s.now().Truncate(time.Second)
 	return sc.update(k, func(m *Mark) {
@@ -501,7 +503,6 @@ func (sc *Scope) SetFav(k Key, name, path string, fav bool) bool {
 			m.FavAt = time.Time{}
 		}
 		snapshot(m, name, path)
-		m.Missing = false
 		m.UpdatedAt = now
 	})
 }

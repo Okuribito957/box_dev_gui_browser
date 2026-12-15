@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"encoding/json"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,12 +24,18 @@ type widgetState struct {
 	ui *config.UI
 }
 
-// newWidgetState 创建适配器，并顺手清掉 ui.state 里不归它管理的键。
+// newWidgetState 创建适配器，并顺手清掉 ui.state 里不归它管理的键、迁移列表的列状态。
 func newWidgetState(ui *config.UI) *widgetState {
 	s := &widgetState{ui: ui}
-	for key := range ui.State {
+	for key, value := range ui.State {
 		if !s.accepts(key) {
 			delete(ui.State, key)
+			continue
+		}
+		if strings.HasSuffix(key, listKeySuffix) {
+			if v, ok := migrateListState(value); ok {
+				ui.State[key] = v
+			}
 		}
 	}
 	return s
@@ -35,7 +44,78 @@ func newWidgetState(ui *config.UI) *widgetState {
 const (
 	splitterKeySuffix = "/" + nameMainSplitter
 	widgetKeyPrefix   = nameMainWindow + "/"
+	listKeySuffix     = "/list" // 主窗口列表的 Name（mainwindow.go）
 )
+
+// migrateListState 整理旧版本保存的列表列状态（walk 的 TableView 状态 JSON，二期设计 §6.3）：
+//
+//  1. 没有“★”列（fav）时，把它插到显示顺序里 name 之后。否则 walk 会把新列追加到最右边。
+//  2. 各列状态的排列整理成列的声明顺序。walk 恢复排序列时用的是它在这个数组里的下标，
+//     而不是列号；新列插在中间、或旧版本把新列追加在末尾，都会让排序列错位。
+//
+// 只改这两个字段，其余内容原样保留。返回值 ok 为 false 表示不需要改动，或内容不是预期的格式
+// （交给 walk 自己处理）。重复执行不会再产生改动。
+func migrateListState(raw string) (string, bool) {
+	var st map[string]json.RawMessage
+	var order []string
+	var rawCols []json.RawMessage
+	if json.Unmarshal([]byte(raw), &st) != nil ||
+		json.Unmarshal(st["ColumnDisplayOrder"], &order) != nil ||
+		json.Unmarshal(st["Columns"], &rawCols) != nil || len(rawCols) == 0 {
+		return "", false
+	}
+	cols := make([]listColState, len(rawCols))
+	for i, c := range rawCols {
+		if json.Unmarshal(c, &cols[i]) != nil {
+			return "", false
+		}
+		cols[i].raw = c
+	}
+
+	favName := listColumnNames[colFav]
+	if !slices.ContainsFunc(cols, func(c listColState) bool { return c.Name == favName }) {
+		fav, _ := json.Marshal(map[string]any{
+			"Name": favName, "Title": "", "Width": favColWidth, "Visible": true, "Frozen": false, "LastSeenDate": "",
+		})
+		cols = append(cols, listColState{Name: favName, raw: fav})
+		if !slices.Contains(order, favName) {
+			at := slices.Index(order, listColumnNames[colName]) + 1 // 没有 name 时为 0：放在最前面
+			order = slices.Insert(order, at, favName)
+		}
+	}
+
+	// 按声明顺序排列：认识的列依声明顺序在前；不认识的（已经去掉的旧列）在后，保持原来的相对顺序
+	rank := func(name string) int {
+		if i := slices.Index(listColumnNames[:], name); i >= 0 {
+			return i
+		}
+		return len(listColumnNames)
+	}
+	sort.SliceStable(cols, func(i, j int) bool { return rank(cols[i].Name) < rank(cols[j].Name) })
+	sorted := make([]json.RawMessage, len(cols))
+	for i, c := range cols {
+		sorted[i] = c.raw
+	}
+
+	newOrder, err1 := json.Marshal(order)
+	newCols, err2 := json.Marshal(sorted)
+	if err1 != nil || err2 != nil ||
+		(string(newOrder) == string(st["ColumnDisplayOrder"]) && string(newCols) == string(st["Columns"])) {
+		return "", false
+	}
+	st["ColumnDisplayOrder"], st["Columns"] = newOrder, newCols
+	out, err := json.Marshal(st)
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
+}
+
+// listColState 是列表列状态里的一列：只取出名称，其余内容原样保留。
+type listColState struct {
+	Name string
+	raw  json.RawMessage
+}
 
 // accepts 判断某个键是否归本适配器管理：只有主窗口内部的控件。
 // walk 的对话框默认也会保存自己的位置，而它们没有名称，键是空串——
